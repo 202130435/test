@@ -47,7 +47,7 @@ def test_actual_paper_database_in_http_dashboard(tmp_path, monkeypatch):
         page = client.get('/')
         csp = page.headers['content-security-policy']
         assert 'unsafe-inline' not in csp
-        assert 'nonce-' in csp and '__CSP_NONCE__' not in page.text
+        assert "script-src 'self'" in csp and "style-src 'self'" in csp
         assert page.headers['x-content-type-options'] == 'nosniff'
         assert client.get('/openapi.json').status_code == 404
         assert client.get('/health').json()['status'] == 'ok'
@@ -324,4 +324,4 @@ def test_spot_live_cli_requires_confirmation_and_separate_db(monkeypatch):
 def test_corrupt_database_error_is_sanitized(tmp_path):
     (tmp_path / 'broken.sqlite3').write_text('not a database')
     result = web_app.build_dashboard(tmp_path)
-    assert result['errors'] == [{'database': 'broken.sqlite3', 'error': 'database_read_error'}]
+    assert result['errors'] == [{'database': 'broken.sqlite3', 'error': '데이터베이스를 읽지 못했습니다.'}]

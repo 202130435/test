@@ -1,29 +1,54 @@
-"""Read-only web dashboard for futures paper-trading databases."""
+"""Read-only unified web dashboard and 1R risk calculator for futures paper trading."""
 
-from datetime import datetime, timezone
 from contextlib import closing
-import logging
-import secrets
+from datetime import datetime, timezone
 import json
+import logging
+import math
 import os
 from pathlib import Path
 import sqlite3
+import time
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from futures_risk import DailyRiskState, RiskConfig, build_trade_plan
 
 
 DATA_DIRECTORY = Path(os.environ.get("PAPER_DATA_DIR", "/data"))
+STATIC_DIRECTORY = Path(__file__).resolve().parent / "static"
 RECENT_LIMIT = 20
+STALE_THRESHOLD_SECONDS = 1800.0
+DEFAULT_RISK_FRACTION = 0.005
+DEFAULT_DAILY_LOSS_R = 3.0
+DEFAULT_MAX_DAILY_TRADES = 6
+DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
-    title="Coin Paper Dashboard",
-    description="Read-only status for the BTC, ETH, and SOL paper traders.",
-    version="1.0.0",
+    title="CoinPilot Lab Dashboard",
+    description="Read-only status and 1R risk calculator for BTC, ETH, and SOL paper traders.",
+    version="2.0.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
 )
+app.mount("/static", StaticFiles(directory=str(STATIC_DIRECTORY)), name="static")
+
+
+class RiskCalcRequest(BaseModel):
+    side: str
+    equity: float
+    risk_pct: float = 0.5
+    leverage: float = 2.0
+    entry_price: float
+    stop_price: float
+    fee_pct: float = 0.05
+    slippage_pct: float = 0.05
 
 
 def _database_connection(path):
@@ -44,14 +69,182 @@ def _symbol_from_identity(identity, fallback):
     return fallback.upper()
 
 
-def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
+def _is_positive_number(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
+def _initial_capital(state, closed_net_pnl):
+    identity = state.get("identity")
+    if isinstance(identity, list) and len(identity) >= 2 and _is_positive_number(identity[1]):
+        return float(identity[1])
+    position = state.get("position") or {}
+    open_entry_fee = float(position.get("entry_fee") or 0.0)
+    open_funding_pnl = float(position.get("funding_pnl") or 0.0)
+    inferred = (
+        float(state.get("balance", 0.0))
+        - float(closed_net_pnl)
+        + open_entry_fee
+        - open_funding_pnl
+    )
+    return inferred if inferred > 0 else 0.0
+
+
+def _event_price(payload):
+    for key in ("price", "mark_price", "entry_price", "exit_price"):
+        if payload.get(key) is not None:
+            return payload[key]
+    return None
+
+
+def _event_reason(event_name, payload):
+    reasons = payload.get("reasons")
+    if isinstance(reasons, list) and reasons:
+        return ", ".join(str(item) for item in reasons)
+    if reasons and not isinstance(reasons, list):
+        return str(reasons)
+    if payload.get("reason"):
+        return str(payload["reason"])
+    if event_name == "entry":
+        parts = []
+        if payload.get("side"):
+            parts.append(str(payload["side"]).upper())
+        if payload.get("stop_price") is not None:
+            parts.append(f"SL {payload['stop_price']}")
+        if parts:
+            return " / ".join(parts)
+    return ""
+
+
+def _trade_performance(initial_capital, ordered_trades, last_candle):
+    equity = float(initial_capital)
+    peak = equity
+    max_drawdown_amount = 0.0
+    max_drawdown_pct = 0.0
+    winning_trades = 0
+    losing_trades = 0
+
+    start_ts = (
+        int(ordered_trades[0]["opened_at"])
+        if ordered_trades
+        else int(last_candle or 0)
+    )
+    equity_curve = [{"timestamp": start_ts, "equity": equity, "net_pnl": 0.0}]
+
+    for trade in ordered_trades:
+        pnl = float(trade["net_pnl"])
+        if pnl > 0:
+            winning_trades += 1
+        elif pnl < 0:
+            losing_trades += 1
+        equity += pnl
+        equity_curve.append(
+            {
+                "timestamp": int(trade["closed_at"]),
+                "equity": equity,
+                "net_pnl": pnl,
+            }
+        )
+        if equity > peak:
+            peak = equity
+        drawdown = peak - equity
+        if drawdown > max_drawdown_amount:
+            max_drawdown_amount = drawdown
+        if peak > 0:
+            drawdown_pct = (drawdown / peak) * 100.0
+            if drawdown_pct > max_drawdown_pct:
+                max_drawdown_pct = drawdown_pct
+
+    total = len(ordered_trades)
+    win_rate = (winning_trades / total * 100.0) if total else 0.0
+    return_pct = (
+        ((equity - initial_capital) / initial_capital * 100.0)
+        if initial_capital > 0
+        else 0.0
+    )
+    return {
+        "initial_capital": float(initial_capital),
+        "return_pct": return_pct,
+        "winning_trades": winning_trades,
+        "losing_trades": losing_trades,
+        "win_rate": win_rate,
+        "max_drawdown_pct": max_drawdown_pct,
+        "max_drawdown_amount": max_drawdown_amount,
+        "equity_curve": equity_curve,
+    }
+
+
+def _risk_summary(state, initial_capital):
+    identity = state.get("identity")
+    risk_fraction = DEFAULT_RISK_FRACTION
+    daily_loss_r = DEFAULT_DAILY_LOSS_R
+    if isinstance(identity, list):
+        if len(identity) >= 4 and _is_positive_number(identity[3]) and identity[3] < 1:
+            risk_fraction = float(identity[3])
+        if len(identity) >= 5 and _is_positive_number(identity[4]) and identity[4] >= 1:
+            daily_loss_r = float(identity[4])
+
+    daily = state.get("daily")
+    if isinstance(daily, dict):
+        session_equity = float(daily.get("session_start_equity") or initial_capital or 0.0)
+        daily_loss_limit = session_equity * risk_fraction * daily_loss_r
+        gross = float(daily.get("gross_realized_pnl") or 0.0)
+        fees = float(daily.get("fees_paid") or 0.0)
+        funding = float(daily.get("funding_pnl") or 0.0)
+        realized_loss = max(0.0, -(gross - fees + funding))
+        marked = daily.get("marked_equity_pnl")
+        marked_loss = max(0.0, -float(marked)) if marked is not None else 0.0
+        daily_loss_used = max(realized_loss, marked_loss)
+        trade_count = int(daily.get("trade_count") or 0)
+        consecutive_losses = int(daily.get("consecutive_losses") or 0)
+        halted = bool(daily.get("halted", False))
+        halt_reason = daily.get("halt_reason")
+    else:
+        daily_loss_limit = float(initial_capital) * risk_fraction * daily_loss_r
+        daily_loss_used = 0.0
+        trade_count = 0
+        consecutive_losses = 0
+        halted = False
+        halt_reason = None
+
+    daily_loss_pct = (
+        min(100.0, (daily_loss_used / daily_loss_limit) * 100.0)
+        if daily_loss_limit > 0
+        else 0.0
+    )
+    return {
+        "daily_loss_used": daily_loss_used,
+        "daily_loss_limit": daily_loss_limit,
+        "daily_loss_pct": daily_loss_pct,
+        "trade_count": trade_count,
+        "max_daily_trades": DEFAULT_MAX_DAILY_TRADES,
+        "consecutive_losses": consecutive_losses,
+        "max_consecutive_losses": DEFAULT_MAX_CONSECUTIVE_LOSSES,
+        "halted": halted,
+        "halt_reason": halt_reason,
+    }
+
+
+def _staleness(last_candle, now_seconds=None):
+    if not last_candle:
+        return True, None
+    now = time.time() if now_seconds is None else float(now_seconds)
+    age = max(0.0, now - float(last_candle) / 1000.0)
+    return age >= STALE_THRESHOLD_SECONDS, age
+
+
+def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None):
     """Read one database without acquiring the trader's exclusive lock."""
     if not 1 <= recent_limit <= 100:
         raise ValueError("recent_limit must be between 1 and 100")
 
     source = Path(path)
     with closing(_database_connection(source)) as database:
-        database.execute('BEGIN')
+        database.execute("BEGIN")
         row = database.execute("SELECT data FROM state WHERE id=1").fetchone()
         if row is None:
             raise ValueError("Database has no state row")
@@ -71,12 +264,18 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
-            payload.setdefault('price', next((payload[key] for key in
-                ('mark_price', 'entry_price', 'exit_price') if payload.get(key) is not None), None))
+            price = _event_price(payload)
+            if payload.get("price") is None and price is not None:
+                payload["price"] = price
+            reason = _event_reason(item["event"], payload)
+            if item["event"] == "entry" and not payload.get("reasons") and not payload.get("reason") and reason:
+                payload["reason"] = reason
             events.append(
                 {
                     "candle": item["candle"],
                     "event": item["event"],
+                    "price": price,
+                    "reason": reason,
                     "payload": payload,
                     "created_at": item["created_at"],
                 }
@@ -93,6 +292,15 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
                 (recent_limit,),
             )
         ]
+        ordered_trades = [
+            dict(item)
+            for item in database.execute(
+                """
+                SELECT opened_at,closed_at,net_pnl
+                FROM trades ORDER BY closed_at ASC, id ASC
+                """
+            )
+        ]
         totals = database.execute(
             """
             SELECT COUNT(*) AS count,
@@ -102,17 +310,33 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
             """
         ).fetchone()
 
+    last_candle = state.get("candle", 0)
+    initial_capital = _initial_capital(state, totals["net_pnl"])
+    performance = _trade_performance(initial_capital, ordered_trades, last_candle)
+    regime = "unknown"
+    if events:
+        candidate = events[0]["payload"].get("regime")
+        if isinstance(candidate, str) and candidate.strip():
+            regime = candidate.strip()
+    is_stale, last_candle_age_seconds = _staleness(last_candle, now_seconds=now_seconds)
+    risk_summary = _risk_summary(state, initial_capital)
     symbol = _symbol_from_identity(state.get("identity"), source.stem)
+
     return {
         "id": source.stem,
         "symbol": symbol,
         "balance": state.get("balance", 0),
         "position": state.get("position"),
-        "last_candle": state.get("candle", 0),
+        "last_candle": last_candle,
+        "is_stale": is_stale,
+        "last_candle_age_seconds": last_candle_age_seconds,
+        "regime": regime,
         "daily": state.get("daily"),
+        "risk_summary": risk_summary,
         "closed_trades": totals["count"],
         "closed_net_pnl": totals["net_pnl"],
         "total_fees": totals["fees"],
+        **performance,
         "recent_events": events,
         "recent_trades": trades,
     }
@@ -125,17 +349,57 @@ def discover_databases(data_directory=DATA_DIRECTORY):
     return sorted(directory.glob("*.sqlite3"))
 
 
+def _build_summary(accounts):
+    total_balance = sum(float(a.get("balance") or 0.0) for a in accounts)
+    total_initial_capital = sum(float(a.get("initial_capital") or 0.0) for a in accounts)
+    total_closed_net_pnl = sum(float(a.get("closed_net_pnl") or 0.0) for a in accounts)
+    total_closed_trades = sum(int(a.get("closed_trades") or 0) for a in accounts)
+    total_winning_trades = sum(int(a.get("winning_trades") or 0) for a in accounts)
+    total_losing_trades = sum(int(a.get("losing_trades") or 0) for a in accounts)
+    overall_win_rate = (
+        (total_winning_trades / total_closed_trades * 100.0)
+        if total_closed_trades > 0
+        else 0.0
+    )
+    total_return_pct = (
+        (total_closed_net_pnl / total_initial_capital * 100.0)
+        if total_initial_capital > 0
+        else 0.0
+    )
+    active_positions = sum(1 for a in accounts if a.get("position"))
+    stale_or_halted_accounts = sum(
+        1
+        for a in accounts
+        if a.get("is_stale") or (a.get("risk_summary") or {}).get("halted")
+    )
+    return {
+        "total_balance": total_balance,
+        "total_initial_capital": total_initial_capital,
+        "total_closed_net_pnl": total_closed_net_pnl,
+        "total_return_pct": total_return_pct,
+        "total_closed_trades": total_closed_trades,
+        "total_winning_trades": total_winning_trades,
+        "total_losing_trades": total_losing_trades,
+        "overall_win_rate": overall_win_rate,
+        "active_positions": active_positions,
+        "stale_or_halted_accounts": stale_or_halted_accounts,
+    }
+
+
 def build_dashboard(data_directory=DATA_DIRECTORY, recent_limit=RECENT_LIMIT):
     accounts = []
     errors = []
     for path in discover_databases(data_directory):
         try:
             accounts.append(read_dashboard_database(path, recent_limit))
-        except (OSError, sqlite3.Error, ValueError, json.JSONDecodeError) as error:
-            logging.getLogger(__name__).exception('Cannot read dashboard database %s', path.name)
-            errors.append({"database": path.name, "error": 'database_read_error'})
+        except (OSError, sqlite3.Error, ValueError, json.JSONDecodeError):
+            logger.exception("Cannot read dashboard database %s", path.name)
+            errors.append(
+                {"database": path.name, "error": "데이터베이스를 읽지 못했습니다."}
+            )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "summary": _build_summary(accounts),
         "accounts": accounts,
         "errors": errors,
     }
@@ -143,7 +407,6 @@ def build_dashboard(data_directory=DATA_DIRECTORY, recent_limit=RECENT_LIMIT):
 
 @app.middleware("http")
 async def security_headers(request, call_next):
-    request.state.csp_nonce = secrets.token_urlsafe(24)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -151,9 +414,13 @@ async def security_headers(request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        f"style-src 'self' 'nonce-{request.state.csp_nonce}'; "
-        f"script-src 'self' 'nonce-{request.state.csp_nonce}'; "
-        "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "style-src 'self'; "
+        "script-src 'self'; "
+        "connect-src 'self'; "
+        "img-src 'self' data:; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "frame-ancestors 'none'"
     )
     return response
 
@@ -169,87 +436,96 @@ def dashboard_api():
     return JSONResponse(build_dashboard())
 
 
-DASHBOARD_HTML = r"""<!doctype html>
-<html lang="ko">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CoinPilot Lab</title>
-  <style nonce="__CSP_NONCE__">
-    :root { color-scheme: dark; --bg:#080b12; --panel:#111827; --line:#253047;
-      --text:#f3f6fb; --muted:#91a0b8; --green:#2dd4a7; --red:#fb7185; --blue:#60a5fa; }
-    * { box-sizing:border-box; }
-    body { margin:0; background:radial-gradient(circle at top,#14213a 0,#080b12 38%);
-      color:var(--text); font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
-    main { width:min(1180px,calc(100% - 32px)); margin:auto; padding:36px 0 64px; }
-    header { display:flex; justify-content:space-between; align-items:end; gap:20px; margin-bottom:24px; }
-    h1 { margin:0; font-size:clamp(26px,5vw,42px); letter-spacing:-.04em; }
-    h2 { margin:0 0 14px; font-size:18px; }
-    p { margin:4px 0 0; color:var(--muted); }
-    .pill { border:1px solid var(--line); border-radius:999px; padding:7px 11px; color:var(--muted); }
-    .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; }
-    .card,.section { background:rgba(17,24,39,.9); border:1px solid var(--line); border-radius:18px;
-      box-shadow:0 14px 45px rgba(0,0,0,.24); }
-    .card { padding:20px; }
-    .symbol { display:flex; justify-content:space-between; align-items:center; font-weight:750; font-size:20px; }
-    .position { font-size:12px; padding:4px 8px; border-radius:99px; background:#1f2937; }
-    .metric { margin-top:18px; }
-    .metric span { color:var(--muted); display:block; font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
-    .metric strong { display:block; font-size:26px; margin-top:2px; }
-    .submetrics { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; }
-    .submetrics div { border-top:1px solid var(--line); padding-top:11px; }
-    .submetrics b { display:block; font-size:16px; }
-    .positive { color:var(--green); } .negative { color:var(--red); }
-    .section { padding:20px; margin-top:16px; overflow:hidden; }
-    table { width:100%; border-collapse:collapse; min-width:690px; }
-    th,td { padding:11px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
-    th { color:var(--muted); font-size:12px; font-weight:600; }
-    .table-wrap { overflow:auto; }
-    .empty { padding:34px; text-align:center; color:var(--muted); border:1px dashed var(--line); border-radius:14px; }
-    .error { color:#fecdd3; background:#4c0519; padding:12px; border-radius:10px; margin-top:10px; }
-    @media (max-width:800px) { .grid { grid-template-columns:1fr; } header { align-items:start; flex-direction:column; }
-      main { width:min(100% - 22px,1180px); padding-top:22px; } }
-  </style>
-</head>
-<body><main>
-  <header><div><h1>CoinPilot Lab</h1><p>BTC · ETH · SOL 모의매매 현황</p></div><div class="pill" id="updated">불러오는 중</div></header>
-  <div class="grid" id="accounts"></div>
-  <section class="section"><h2>최근 청산 거래</h2><div class="table-wrap" id="trades"></div></section>
-  <section class="section"><h2>최근 전략 판단</h2><div class="table-wrap" id="events"></div></section>
-  <div id="errors"></div>
-</main>
-<script nonce="__CSP_NONCE__">
-const money = value => value == null ? '-' : Number(value).toLocaleString('ko-KR',{minimumFractionDigits:2,maximumFractionDigits:2});
-const when = value => value ? new Date(Number(value)).toLocaleString('ko-KR') : '-';
-const pnlClass = value => Number(value) >= 0 ? 'positive' : 'negative';
-const esc = value => String(value ?? '-').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function render(data) {
-  document.querySelector('#updated').textContent = '갱신 ' + new Date(data.generated_at).toLocaleTimeString('ko-KR');
-  const accounts = document.querySelector('#accounts');
-  accounts.innerHTML = data.accounts.length ? data.accounts.map(a => {
-    const side = a.position ? a.position.side.toUpperCase() : '대기';
-    return `<article class="card"><div class="symbol">${esc(a.symbol)}<span class="position">${esc(side)}</span></div>
-      <div class="metric"><span>가상 잔고</span><strong>${money(a.balance)} USDT</strong></div>
-      <div class="submetrics"><div><span>누적 실현 손익</span><b class="${pnlClass(a.closed_net_pnl)}">${money(a.closed_net_pnl)}</b></div>
-      <div><span>청산 거래</span><b>${a.closed_trades}회</b></div><div><span>누적 수수료</span><b>${money(a.total_fees)}</b></div>
-      <div><span>마지막 봉</span><b>${when(a.last_candle)}</b></div></div></article>`;
-  }).join('') : '<div class="empty">아직 표시할 모의매매 DB가 없습니다.</div>';
-  const trades = data.accounts.flatMap(a => a.recent_trades.map(t=>({...t,symbol:a.symbol})))
-    .sort((a,b)=>b.closed_at-a.closed_at).slice(0,30);
-  document.querySelector('#trades').innerHTML = trades.length ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입</th><th>청산</th><th>순손익</th><th>사유</th></tr></thead><tbody>${trades.map(t=>`<tr><td>${when(t.closed_at)}</td><td>${esc(t.symbol)}</td><td>${esc(t.side)}</td><td>${money(t.entry_price)}</td><td>${money(t.exit_price)}</td><td class="${pnlClass(t.net_pnl)}">${money(t.net_pnl)}</td><td>${esc(t.reason)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 청산된 거래가 없습니다.</div>';
-  const events = data.accounts.flatMap(a => a.recent_events.map(e=>({...e,symbol:a.symbol})))
-    .sort((a,b)=>b.candle-a.candle).slice(0,30);
-  document.querySelector('#events').innerHTML = events.length ? `<table><thead><tr><th>시간</th><th>종목</th><th>판단</th><th>가격</th><th>사유</th></tr></thead><tbody>${events.map(e=>`<tr><td>${when(e.candle)}</td><td>${esc(e.symbol)}</td><td>${esc(e.event)}</td><td>${money(e.payload.price)}</td><td>${esc((e.payload.reasons || e.payload.reason || []).toString())}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 기록된 전략 판단이 없습니다.</div>';
-  document.querySelector('#errors').innerHTML = data.errors.map(e=>`<div class="error">${esc(e.database)}: ${esc(e.error)}</div>`).join('');
-}
-async function refresh() {
-  try { const response = await fetch('/api/dashboard'); if (!response.ok) throw new Error('HTTP '+response.status); render(await response.json()); }
-  catch (error) { document.querySelector('#errors').innerHTML = `<div class="error">대시보드를 불러오지 못했습니다: ${esc(error.message)}</div>`; }
-}
-refresh(); setInterval(refresh,30000);
-</script></body></html>"""
+@app.post("/api/calc-risk")
+def calculate_risk(payload: RiskCalcRequest):
+    side = payload.side.strip().lower()
+    if side not in {"long", "short"}:
+        raise HTTPException(
+            status_code=400, detail="방향(side)은 long 또는 short만 허용됩니다."
+        )
+    numeric = (
+        payload.equity,
+        payload.risk_pct,
+        payload.leverage,
+        payload.entry_price,
+        payload.stop_price,
+        payload.fee_pct,
+        payload.slippage_pct,
+    )
+    if not all(math.isfinite(value) for value in numeric):
+        raise HTTPException(status_code=400, detail="모든 입력값은 유한한 숫자여야 합니다.")
+    if payload.equity <= 0 or payload.entry_price <= 0 or payload.stop_price <= 0:
+        raise HTTPException(
+            status_code=400, detail="자본금, 진입가, 손절가는 0보다 커야 합니다."
+        )
+    if not 0 < payload.risk_pct < 100:
+        raise HTTPException(
+            status_code=400, detail="1R 리스크 비율(%)은 0보다 크고 100보다 작아야 합니다."
+        )
+    if not 1 <= payload.leverage <= 5:
+        raise HTTPException(
+            status_code=400, detail="레버리지는 1배에서 5배 사이로 입력해 주세요."
+        )
+    if not 0 <= payload.fee_pct < 100 or not 0 <= payload.slippage_pct < 100:
+        raise HTTPException(
+            status_code=400, detail="수수료와 슬리피지(%)는 0 이상 100 미만이어야 합니다."
+        )
+    if side == "long" and payload.stop_price >= payload.entry_price:
+        raise HTTPException(
+            status_code=400, detail="롱 포지션의 손절가는 진입가보다 낮아야 합니다."
+        )
+    if side == "short" and payload.stop_price <= payload.entry_price:
+        raise HTTPException(
+            status_code=400, detail="숏 포지션의 손절가는 진입가보다 높아야 합니다."
+        )
+
+    try:
+        config = RiskConfig(
+            risk_fraction=payload.risk_pct / 100.0,
+            max_leverage=payload.leverage,
+            fee_rate_per_side=payload.fee_pct / 100.0,
+            slippage_rate_per_side=payload.slippage_pct / 100.0,
+        )
+        daily_state = DailyRiskState("calculator", payload.equity)
+        plan = build_trade_plan(
+            side=side,
+            entry_price=payload.entry_price,
+            stop_price=payload.stop_price,
+            equity=payload.equity,
+            leverage=payload.leverage,
+            daily_state=daily_state,
+            config=config,
+        )
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(
+            status_code=400, detail=f"리스크 계산을 완료할 수 없습니다: {error}"
+        ) from error
+
+    distance = abs(payload.entry_price - payload.stop_price)
+    direction = 1.0 if side == "long" else -1.0
+    stop_distance_pct = (distance / payload.entry_price) * 100.0
+
+    return {
+        "side": plan.side,
+        "entry_price": plan.entry_price,
+        "stop_price": plan.stop_price,
+        "stop_distance_pct": stop_distance_pct,
+        "quantity": plan.quantity,
+        "notional": plan.notional,
+        "leverage": plan.leverage,
+        "required_margin": plan.required_margin,
+        "risk_budget": plan.risk_budget,
+        "price_loss": plan.price_loss,
+        "estimated_fees": plan.estimated_fees,
+        "estimated_slippage": plan.estimated_slippage,
+        "funding_buffer": plan.funding_buffer,
+        "total_planned_loss": plan.total_planned_loss,
+        "take_profit_1r": payload.entry_price + direction * distance,
+        "take_profit_2r": payload.entry_price + direction * distance * 2.0,
+        "take_profit_3r": payload.entry_price + direction * distance * 3.0,
+    }
 
 
-@app.get("/", response_class=HTMLResponse)
-def dashboard_page(request: Request):
-    return HTMLResponse(DASHBOARD_HTML.replace('__CSP_NONCE__', request.state.csp_nonce))
+@app.get("/")
+def dashboard_page():
+    return FileResponse(STATIC_DIRECTORY / "index.html")

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CoinPilot Lab — 통합 대시보드</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main class="container">
+    <header class="topbar">
+      <div class="brand">
+        <h1>CoinPilot Lab</h1>
+        <p>BTC · ETH · SOL 선물 모의매매 및 실전 1R 계산기</p>
+      </div>
+      <div class="topbar-controls">
+        <nav class="tab-group" id="symbol-tabs" aria-label="종목 필터">
+          <button type="button" class="tab-btn active" data-symbol="ALL">전체</button>
+          <button type="button" class="tab-btn" data-symbol="BTC">BTC</button>
+          <button type="button" class="tab-btn" data-symbol="ETH">ETH</button>
+          <button type="button" class="tab-btn" data-symbol="SOL">SOL</button>
+        </nav>
+        <div class="status-group">
+          <span class="pill" id="status-pill">불러오는 중</span>
+          <button type="button" class="btn-secondary" id="refresh-btn">새로고침</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="summary-strip" id="summary-strip" aria-label="전체 요약"></section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>진행 상황 및 일일 리스크</h2>
+        <span class="section-note">30분 이상 미갱신 시 지연 경고 표시</span>
+      </div>
+      <div class="account-grid" id="accounts"></div>
+    </section>
+
+    <div class="two-col">
+      <section class="section">
+        <div class="section-head">
+          <h2>성과 요약 및 누적 수익 곡선</h2>
+          <span class="section-note" id="curve-caption">청산 거래 기준</span>
+        </div>
+        <div class="perf-grid" id="perf-summary"></div>
+        <div class="chart-box" id="equity-chart"></div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>실전 1R 포지션 계산기</h2>
+          <span class="section-note">futures_risk 기준 (자동 주문 없음)</span>
+        </div>
+        <form id="risk-form" class="calc-form" novalidate>
+          <div class="form-row">
+            <label>
+              <span>방향</span>
+              <select id="calc-side" name="side">
+                <option value="long">LONG (매수)</option>
+                <option value="short">SHORT (매도)</option>
+              </select>
+            </label>
+            <label>
+              <span>자본금 (USDT)</span>
+              <input id="calc-equity" name="equity" type="number" step="any" min="1" value="1000" required>
+            </label>
+          </div>
+          <div class="form-row">
+            <label>
+              <span>1R 리스크 (%)</span>
+              <input id="calc-risk-pct" name="risk_pct" type="number" step="0.05" min="0.05" max="10" value="0.5" required>
+            </label>
+            <label>
+              <span>레버리지 (1~5x)</span>
+              <input id="calc-leverage" name="leverage" type="number" step="0.5" min="1" max="5" value="2" required>
+            </label>
+          </div>
+          <div class="form-row">
+            <label>
+              <span>진입가 (USDT)</span>
+              <input id="calc-entry" name="entry_price" type="number" step="any" min="0.0001" value="50000" required>
+            </label>
+            <label>
+              <span>손절가 (USDT)</span>
+              <input id="calc-stop" name="stop_price" type="number" step="any" min="0.0001" value="49000" required>
+            </label>
+          </div>
+          <div class="form-row">
+            <label>
+              <span>편도 수수료 (%)</span>
+              <input id="calc-fee" name="fee_pct" type="number" step="0.01" min="0" max="5" value="0.05" required>
+            </label>
+            <label>
+              <span>편도 슬리피지 (%)</span>
+              <input id="calc-slippage" name="slippage_pct" type="number" step="0.01" min="0" max="5" value="0.05" required>
+            </label>
+          </div>
+          <button type="submit" class="btn-primary">1R 포지션 계산</button>
+        </form>
+        <div class="calc-error hidden" id="calc-error" role="alert"></div>
+        <div class="calc-result" id="calc-result"></div>
+      </section>
+    </div>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>최근 청산 거래</h2>
+        <span class="section-note" id="trades-count">0건</span>
+      </div>
+      <div class="table-wrap" id="trades"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>최근 전략 판단</h2>
+        <div class="tab-group small" id="event-tabs" aria-label="이벤트 필터">
+          <button type="button" class="tab-btn active" data-event="ALL">전체</button>
+          <button type="button" class="tab-btn" data-event="entry">entry</button>
+          <button type="button" class="tab-btn" data-event="exit">exit</button>
+          <button type="button" class="tab-btn" data-event="blocked">blocked</button>
+          <button type="button" class="tab-btn" data-event="wait">wait</button>
+        </div>
+      </div>
+      <div class="table-wrap" id="events"></div>
+    </section>
+
+    <div id="errors"></div>
+  </main>
+</body>
+</html>

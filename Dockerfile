@@ -19,6 +19,7 @@ RUN --mount=type=secret,id=proxy_ca \
     && chown -R paperbot:paperbot /app /data /backups
 
 COPY --chown=paperbot:paperbot *.py ./
+COPY --chown=paperbot:paperbot static ./static
 
 USER paperbot
 

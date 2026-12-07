@@ -136,3 +136,112 @@ def test_automatic_checklist_requires_oi_and_volume_confirmation():
     assessment = automatic_assessment(trigger, "long", False, 1.2)
     assert not assessment.oi_reviewed
     assert not assessment.volume_confirmed
+
+
+def test_paper_step_notifies_once_on_entry_and_exit_and_survives_failure(tmp_path):
+    class RecordingNotifier:
+        def __init__(self, notify_blocked=False, fail=False):
+            self.notify_blocked = notify_blocked
+            self.fail = fail
+            self.messages = []
+
+        def send(self, text):
+            self.messages.append(text)
+            if self.fail:
+                raise RuntimeError("telegram unreachable")
+            return True
+
+    exchange = Exchange()
+    state = PaperState(tmp_path / "paper.db", ["test"], 1_000)
+    notifier = RecordingNotifier(fail=True)
+
+    paper_step(
+        exchange,
+        state,
+        args(),
+        StrategyConfig(),
+        RiskConfig(),
+        complete_assessment,
+        notifier=notifier,
+    )
+    assert len(notifier.messages) == 1
+    assert "[진입 브리핑]" in notifier.messages[0]
+    assert state.data["position"]["side"] == "long"
+    assert state.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+
+    # Duplicate candle does not resend notification.
+    paper_step(
+        exchange,
+        state,
+        args(),
+        StrategyConfig(),
+        RiskConfig(),
+        complete_assessment,
+        notifier=notifier,
+    )
+    assert len(notifier.messages) == 1
+
+    # Exit triggers exactly one exit briefing and DB commit still succeeds despite failure.
+    first_candle = state.data["candle"]
+    exchange.trigger = exchange.trigger + [[first_candle + 900_000, 90, 91, 89, 90, 2]]
+    paper_step(
+        exchange,
+        state,
+        args(),
+        StrategyConfig(),
+        RiskConfig(),
+        complete_assessment,
+        notifier=notifier,
+    )
+    assert len(notifier.messages) == 2
+    assert "[청산 브리핑]" in notifier.messages[1]
+    assert state.data["position"] is None
+    assert state.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 1
+    state.db.close()
+    state.lock.close()
+
+
+def test_paper_step_blocked_notification_respects_flag(tmp_path):
+    class RecordingNotifier:
+        def __init__(self, notify_blocked):
+            self.notify_blocked = notify_blocked
+            self.messages = []
+
+        def send(self, text):
+            self.messages.append(text)
+            return True
+
+    def failing_assessment(*unused):
+        return ChecklistAssessment(
+            signal_reviewed=True,
+            location_reviewed=True,
+            location_valid=False,
+            timeframe_reviewed=True,
+            timeframe_aligned=True,
+            volume_reviewed=True,
+            volume_confirmed=True,
+            repeated_signal_risk_reviewed=True,
+            structure_reviewed=True,
+            structure_confirmed=True,
+            oi_reviewed=True,
+        )
+
+    for notify_blocked, expected_count in ((False, 0), (True, 1)):
+        exchange = Exchange()
+        state = PaperState(tmp_path / f"blocked-{notify_blocked}.db", ["test"], 1_000)
+        notifier = RecordingNotifier(notify_blocked=notify_blocked)
+        paper_step(
+            exchange,
+            state,
+            args(),
+            StrategyConfig(),
+            RiskConfig(),
+            failing_assessment,
+            notifier=notifier,
+        )
+        assert len(notifier.messages) == expected_count
+        if expected_count:
+            assert "[진입 차단]" in notifier.messages[0]
+        state.db.close()
+        state.lock.close()
+

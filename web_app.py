@@ -44,6 +44,68 @@ def _symbol_from_identity(identity, fallback):
     return fallback.upper()
 
 
+def _initial_capital(state, closed_net_pnl):
+    identity = state.get("identity")
+    if (
+        isinstance(identity, list)
+        and len(identity) >= 2
+        and isinstance(identity[1], (int, float))
+        and not isinstance(identity[1], bool)
+        and identity[1] > 0
+    ):
+        return float(identity[1])
+    position = state.get("position") or {}
+    open_entry_fee = float(position.get("entry_fee") or 0.0)
+    open_funding_pnl = float(position.get("funding_pnl") or 0.0)
+    inferred = (
+        float(state.get("balance", 0.0))
+        - float(closed_net_pnl)
+        + open_entry_fee
+        - open_funding_pnl
+    )
+    return inferred if inferred > 0 else 0.0
+
+
+def _trade_metrics(initial_capital, trade_pnls):
+    equity = float(initial_capital)
+    peak = equity
+    max_drawdown_amount = 0.0
+    max_drawdown_pct = 0.0
+    winning_trades = 0
+    losing_trades = 0
+    for pnl in trade_pnls:
+        value = float(pnl)
+        if value > 0:
+            winning_trades += 1
+        elif value < 0:
+            losing_trades += 1
+        equity += value
+        if equity > peak:
+            peak = equity
+        drawdown = peak - equity
+        if drawdown > max_drawdown_amount:
+            max_drawdown_amount = drawdown
+        if peak > 0:
+            drawdown_pct = (drawdown / peak) * 100.0
+            if drawdown_pct > max_drawdown_pct:
+                max_drawdown_pct = drawdown_pct
+    total = len(trade_pnls)
+    win_rate = (winning_trades / total * 100.0) if total else 0.0
+    return_pct = (
+        ((equity - initial_capital) / initial_capital * 100.0)
+        if initial_capital > 0
+        else 0.0
+    )
+    return {
+        "return_pct": return_pct,
+        "winning_trades": winning_trades,
+        "losing_trades": losing_trades,
+        "win_rate": win_rate,
+        "max_drawdown_pct": max_drawdown_pct,
+        "max_drawdown_amount": max_drawdown_amount,
+    }
+
+
 def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
     """Read one database without acquiring the trader's exclusive lock."""
     if not 1 <= recent_limit <= 100:
@@ -71,8 +133,27 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
                 payload = {}
             if not isinstance(payload, dict):
                 payload = {}
-            payload.setdefault('price', next((payload[key] for key in
-                ('mark_price', 'entry_price', 'exit_price') if payload.get(key) is not None), None))
+            if payload.get("price") is None:
+                payload["price"] = next(
+                    (
+                        payload[key]
+                        for key in ("mark_price", "entry_price", "exit_price")
+                        if payload.get(key) is not None
+                    ),
+                    None,
+                )
+            if (
+                item["event"] == "entry"
+                and not payload.get("reasons")
+                and not payload.get("reason")
+            ):
+                parts = []
+                if payload.get("side"):
+                    parts.append(str(payload["side"]).upper())
+                if payload.get("stop_price") is not None:
+                    parts.append(f"SL {payload['stop_price']}")
+                if parts:
+                    payload["reason"] = " / ".join(parts)
             events.append(
                 {
                     "candle": item["candle"],
@@ -93,6 +174,12 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
                 (recent_limit,),
             )
         ]
+        trade_pnls = [
+            item["net_pnl"]
+            for item in database.execute(
+                "SELECT net_pnl FROM trades ORDER BY closed_at ASC, id ASC"
+            )
+        ]
         totals = database.execute(
             """
             SELECT COUNT(*) AS count,
@@ -102,6 +189,8 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
             """
         ).fetchone()
 
+    initial_capital = _initial_capital(state, totals["net_pnl"])
+    metrics = _trade_metrics(initial_capital, trade_pnls)
     symbol = _symbol_from_identity(state.get("identity"), source.stem)
     return {
         "id": source.stem,
@@ -113,6 +202,7 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT):
         "closed_trades": totals["count"],
         "closed_net_pnl": totals["net_pnl"],
         "total_fees": totals["fees"],
+        **metrics,
         "recent_events": events,
         "recent_trades": trades,
     }
@@ -220,17 +310,37 @@ DASHBOARD_HTML = r"""<!doctype html>
 </main>
 <script nonce="__CSP_NONCE__">
 const money = value => value == null ? '-' : Number(value).toLocaleString('ko-KR',{minimumFractionDigits:2,maximumFractionDigits:2});
+const pct = value => value == null ? '-' : Number(value).toFixed(2) + '%';
 const when = value => value ? new Date(Number(value)).toLocaleString('ko-KR') : '-';
 const pnlClass = value => Number(value) >= 0 ? 'positive' : 'negative';
 const esc = value => String(value ?? '-').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const eventPrice = p => p ? (p.price ?? p.mark_price ?? p.entry_price ?? p.exit_price) : null;
+const eventReason = e => {
+  const p = e.payload || {};
+  if (Array.isArray(p.reasons) && p.reasons.length) return p.reasons.join(', ');
+  if (p.reasons && !Array.isArray(p.reasons)) return String(p.reasons);
+  if (p.reason) return String(p.reason);
+  if (e.event === 'entry') {
+    const parts = [];
+    if (p.side) parts.push(String(p.side).toUpperCase());
+    if (p.stop_price != null) parts.push(`SL ${money(p.stop_price)}`);
+    if (parts.length) return parts.join(' / ');
+  }
+  return '-';
+};
 function render(data) {
   document.querySelector('#updated').textContent = '갱신 ' + new Date(data.generated_at).toLocaleTimeString('ko-KR');
   const accounts = document.querySelector('#accounts');
   accounts.innerHTML = data.accounts.length ? data.accounts.map(a => {
     const side = a.position ? a.position.side.toUpperCase() : '대기';
+    const winSummary = a.closed_trades ? `${pct(a.win_rate)} (${a.winning_trades}승 ${a.losing_trades}패)` : '-';
+    const mddSummary = a.max_drawdown_amount > 0 ? `-${pct(a.max_drawdown_pct)} (-${money(a.max_drawdown_amount)})` : '0.00%';
     return `<article class="card"><div class="symbol">${esc(a.symbol)}<span class="position">${esc(side)}</span></div>
       <div class="metric"><span>가상 잔고</span><strong>${money(a.balance)} USDT</strong></div>
       <div class="submetrics"><div><span>누적 실현 손익</span><b class="${pnlClass(a.closed_net_pnl)}">${money(a.closed_net_pnl)}</b></div>
+      <div><span>수익률</span><b class="${pnlClass(a.return_pct)}">${pct(a.return_pct)}</b></div>
+      <div><span>승률</span><b>${esc(winSummary)}</b></div>
+      <div><span>최대 낙폭 (MDD)</span><b class="${a.max_drawdown_amount > 0 ? 'negative' : ''}">${esc(mddSummary)}</b></div>
       <div><span>청산 거래</span><b>${a.closed_trades}회</b></div><div><span>누적 수수료</span><b>${money(a.total_fees)}</b></div>
       <div><span>마지막 봉</span><b>${when(a.last_candle)}</b></div></div></article>`;
   }).join('') : '<div class="empty">아직 표시할 모의매매 DB가 없습니다.</div>';
@@ -239,7 +349,7 @@ function render(data) {
   document.querySelector('#trades').innerHTML = trades.length ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입</th><th>청산</th><th>순손익</th><th>사유</th></tr></thead><tbody>${trades.map(t=>`<tr><td>${when(t.closed_at)}</td><td>${esc(t.symbol)}</td><td>${esc(t.side)}</td><td>${money(t.entry_price)}</td><td>${money(t.exit_price)}</td><td class="${pnlClass(t.net_pnl)}">${money(t.net_pnl)}</td><td>${esc(t.reason)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 청산된 거래가 없습니다.</div>';
   const events = data.accounts.flatMap(a => a.recent_events.map(e=>({...e,symbol:a.symbol})))
     .sort((a,b)=>b.candle-a.candle).slice(0,30);
-  document.querySelector('#events').innerHTML = events.length ? `<table><thead><tr><th>시간</th><th>종목</th><th>판단</th><th>가격</th><th>사유</th></tr></thead><tbody>${events.map(e=>`<tr><td>${when(e.candle)}</td><td>${esc(e.symbol)}</td><td>${esc(e.event)}</td><td>${money(e.payload.price)}</td><td>${esc((e.payload.reasons || e.payload.reason || []).toString())}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 기록된 전략 판단이 없습니다.</div>';
+  document.querySelector('#events').innerHTML = events.length ? `<table><thead><tr><th>시간</th><th>종목</th><th>판단</th><th>가격</th><th>사유</th></tr></thead><tbody>${events.map(e=>`<tr><td>${when(e.candle)}</td><td>${esc(e.symbol)}</td><td>${esc(e.event)}</td><td>${money(eventPrice(e.payload))}</td><td>${esc(eventReason(e))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">아직 기록된 전략 판단이 없습니다.</div>';
   document.querySelector('#errors').innerHTML = data.errors.map(e=>`<div class="error">${esc(e.database)}: ${esc(e.error)}</div>`).join('');
 }
 async function refresh() {

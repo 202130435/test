@@ -97,3 +97,20 @@ def test_no_strategy_entry_does_not_consume_checklist():
     assert result.decision.action == Action.WAIT
     assert result.checklist is None
     assert not result.ready
+
+
+def test_trade_plan_value_error_becomes_blocked_reason():
+    result = plan_entry(
+        rising(),
+        rising(),
+        turn_up(),
+        complete_assessment(),
+        equity=1_000,
+        leverage=10,
+        daily_state=DailyRiskState("session-1", 1_000),
+    )
+    assert result.decision.action == Action.ENTER_LONG
+    assert not result.ready
+    assert result.trade_plan is None
+    assert result.blocked_reasons == ("requested leverage exceeds configured maximum",)
+

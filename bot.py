@@ -27,7 +27,8 @@ def signal(candles, fast, slow):
 def tradable_position(exchange, symbol, quantity, price):
     amount = float(exchange.amount_to_precision(symbol, max(0, quantity)))
     limits = exchange.market(symbol).get('limits', {})
-    return (amount > 0 and amount >= ((limits.get('amount') or {}).get('min') or 0)
+    min_amount = max(((limits.get('amount') or {}).get('min') or 0), 1e-12)
+    return (amount >= min_amount
             and amount * price >= ((limits.get('cost') or {}).get('min') or 0))
 
 

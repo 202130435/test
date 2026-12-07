@@ -81,3 +81,66 @@ def test_single_process_lock(tmp_path):
     path=tmp_path/'state.db'
     state=State(path,['paper'],100)
     with pytest.raises(RuntimeError,match='Another bot'): State(path,['paper'],100)
+    state.db.close()
+    state.lock.close()
+
+
+def test_base_fee_dust_allows_next_buy_cycle(tmp_path, monkeypatch):
+    import bot
+
+    path = tmp_path / 'spot.db'
+    state = State(path, ['live'], 100)
+    exchange = Exchange()
+    state.data['position'] = 0.5008
+    exchange.create_order = lambda *a: {
+        'status': 'closed',
+        'filled': 0.5,
+        'cost': 10,
+        'fees': [{'currency': 'BTC', 'cost': 0.0002}],
+    }
+    monkeypatch.setattr(bot, 'signal', lambda *a: 'sell')
+    step(exchange, state, args(True))
+    assert state.data['position'] == 0.0
+    assert state.data['dust'] == pytest.approx(0.0006)
+
+    state.data['candle'] = 0
+    exchange.create_order = lambda *a: {'status': 'closed', 'filled': 0.5, 'cost': 10, 'fees': []}
+    monkeypatch.setattr(bot, 'signal', lambda *a: 'buy')
+    step(exchange, state, args(True))
+    assert state.data['position'] == pytest.approx(0.5)
+
+    # Tiny floating-point dust (< 1e-12) is swept even when exchange min limits are absent.
+    exchange.market = lambda symbol: {'base': 'BTC', 'quote': 'USDT', 'limits': {}}
+    exchange.amount_to_precision = lambda symbol, amount: str(amount)
+    state.data['position'] = 5e-13
+    state.data['candle'] = 0
+    monkeypatch.setattr(bot, 'signal', lambda *a: None)
+    step(exchange, state, args(False))
+    assert state.data['position'] == 0.0
+    assert state.data['dust'] == pytest.approx(0.0006 + 5e-13)
+    state.db.close()
+    state.lock.close()
+
+
+def test_failed_state_init_releases_db_and_lock(tmp_path):
+    path = tmp_path / 'state.db'
+    state = State(path, ['paper'], 100)
+    state.db.close()
+    state.lock.close()
+
+    with pytest.raises(ValueError):
+        State(path, ['wrong'], 100)
+
+    reopened = State(path, ['paper'], 100)
+    reopened.data['pending'] = 'order-1'
+    reopened.save()
+    reopened.db.close()
+    reopened.lock.close()
+
+    with pytest.raises(RuntimeError, match='Unresolved'):
+        State(path, ['paper'], 100)
+
+    # Lock was released on pending error, so a new lock attempt does not fail with Another bot.
+    with pytest.raises(RuntimeError, match='Unresolved'):
+        State(path, ['paper'], 100)
+

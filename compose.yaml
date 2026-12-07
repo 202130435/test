@@ -7,6 +7,10 @@ x-paper-service: &paper-service
   init: true
   restart: unless-stopped
   user: "${PAPER_UID:-1000}:${PAPER_GID:-1000}"
+  environment:
+    TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+    TELEGRAM_CHAT_ID: "${TELEGRAM_CHAT_ID:-}"
+    TELEGRAM_NOTIFY_BLOCKED: "${TELEGRAM_NOTIFY_BLOCKED:-false}"
   depends_on:
     init-data:
       condition: service_completed_successfully

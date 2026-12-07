@@ -19,6 +19,12 @@ from futures_risk import DailyRiskState, RiskConfig, build_trade_plan, validate_
 from futures_strategy import Action, Position, StrategyConfig, atr, decide
 from futures_system import plan_entry
 from market_evidence import relative_volume_confirmed
+from notifier import (
+    TelegramNotifier,
+    format_blocked_briefing,
+    format_entry_briefing,
+    format_exit_briefing,
+)
 from trade_checklist import ChecklistAssessment
 from state_resources import cleanup_on_error
 
@@ -300,6 +306,19 @@ def _save_candle(state, daily_state, stamp, mark_price, risk_config):
     state.save()
 
 
+def _send_notification(notifier, text):
+    if notifier is None or not text:
+        return
+    try:
+        notifier.send(text)
+    except Exception as error:
+        print(
+            f"[notifier] Unexpected error ({type(error).__name__}): {error}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def _process_candle(
     exchange,
     state,
@@ -307,7 +326,7 @@ def _process_candle(
     strategy_config,
     risk_config,
     assessment_builder=automatic_assessment,
-    *, daily, four_hour, trigger, allow_entry=True,
+    *, daily, four_hour, trigger, allow_entry=True, notifier=None,
 ):
     stamp = int(trigger[-1][0])
     mark_price = float(trigger[-1][4])
@@ -339,6 +358,7 @@ def _process_candle(
             decision = replace(decision, action=Action.EXIT_LONG if position.side == 'long' else Action.EXIT_SHORT,
                                reasons=('approximate liquidation crossed',))
 
+    notification = None
     if decision.action in {Action.EXIT_LONG, Action.EXIT_SHORT}:
         stored = state.data["position"]
         side = stored["side"]
@@ -380,6 +400,19 @@ def _process_candle(
         state.data["position"] = None
         state.record_trade(trade)
         _record_event(state, stamp, "exit", balance=state.data["balance"], **trade)
+        notification = format_exit_briefing(
+            symbol=args.symbol,
+            side=side,
+            entry_price=trade["entry_price"],
+            exit_price=trade["exit_price"],
+            net_pnl=trade["net_pnl"],
+            fees=trade["fees"],
+            reason=trade["reason"],
+            balance=state.data["balance"],
+            daily_trade_count=daily_state.trade_count,
+            funding_pnl=trade["funding_pnl"],
+            candle_ts=stamp,
+        )
     elif decision.action in {Action.HOLD_LONG, Action.HOLD_SHORT}:
         rounded_stop = float(exchange.price_to_precision(args.symbol, decision.stop_price))
         state.data["position"]["stop_price"] = (max(position.stop_price, rounded_stop)
@@ -395,12 +428,23 @@ def _process_candle(
             reasons=decision.reasons,
         )
     elif decision.action in {Action.ENTER_LONG, Action.ENTER_SHORT}:
-        if not allow_entry or state.data.get('bankrupt') or state.data.get('recovery_halt'):
-            _record_event(state, stamp, 'blocked', mark_price=mark_price,
-                          reasons=['historical replay, unrecoverable gap or insolvent account: entry disabled'])
-            _save_candle(state, daily_state, stamp, mark_price, risk_config)
-            return
         side = "long" if decision.action == Action.ENTER_LONG else "short"
+        if not allow_entry or state.data.get('bankrupt') or state.data.get('recovery_halt'):
+            blocked_reasons = ['historical replay, unrecoverable gap or insolvent account: entry disabled']
+            _record_event(state, stamp, 'blocked', mark_price=mark_price, reasons=blocked_reasons)
+            _save_candle(state, daily_state, stamp, mark_price, risk_config)
+            if notifier is not None and getattr(notifier, "notify_blocked", False):
+                _send_notification(
+                    notifier,
+                    format_blocked_briefing(
+                        symbol=args.symbol,
+                        side=side,
+                        mark_price=mark_price,
+                        reasons=blocked_reasons,
+                        candle_ts=stamp,
+                    ),
+                )
+            return
         oi_reviewed, open_interest = open_interest_reviewed(exchange, args.symbol)
         assessment = assessment_builder(
             trigger,
@@ -435,8 +479,20 @@ def _process_candle(
                 if not validate_liquidation_buffer(side, entry_price, plan.stop_price, liquidation):
                     raise ValueError('insufficient liquidation buffer')
             except (ValueError, RuntimeError, ccxt.InvalidOrder) as error:
-                _record_event(state, stamp, 'blocked', mark_price=mark_price, reasons=[str(error)])
+                blocked_reasons = [str(error)]
+                _record_event(state, stamp, 'blocked', mark_price=mark_price, reasons=blocked_reasons)
                 _save_candle(state, daily_state, stamp, mark_price, risk_config)
+                if notifier is not None and getattr(notifier, "notify_blocked", False):
+                    _send_notification(
+                        notifier,
+                        format_blocked_briefing(
+                            symbol=args.symbol,
+                            side=side,
+                            mark_price=mark_price,
+                            reasons=blocked_reasons,
+                            candle_ts=stamp,
+                        ),
+                    )
                 return
             state.data["balance"] -= entry_fee
             state.data["position"] = {
@@ -462,6 +518,21 @@ def _process_candle(
                 open_interest=open_interest,
                 reasons=decision.reasons,
             )
+            notional = entry_price * quantity
+            notification = format_entry_briefing(
+                symbol=args.symbol,
+                side=side,
+                entry_price=entry_price,
+                stop_price=plan.stop_price,
+                quantity=quantity,
+                notional=notional,
+                required_margin=notional / args.leverage,
+                risk_budget=plan.risk_budget,
+                leverage=args.leverage,
+                open_interest=open_interest,
+                reasons=decision.reasons,
+                candle_ts=stamp,
+            )
         else:
             _record_event(
                 state,
@@ -472,6 +543,14 @@ def _process_candle(
                 open_interest=open_interest,
                 reasons=result.blocked_reasons,
             )
+            if notifier is not None and getattr(notifier, "notify_blocked", False):
+                notification = format_blocked_briefing(
+                    symbol=args.symbol,
+                    side=side,
+                    mark_price=mark_price,
+                    reasons=result.blocked_reasons,
+                    candle_ts=stamp,
+                )
     else:
         _record_event(
             state,
@@ -484,6 +563,7 @@ def _process_candle(
         )
 
     _save_candle(state, daily_state, stamp, mark_price, risk_config)
+    _send_notification(notifier, notification)
 
 
 def validate_paper_order(exchange, symbol, quantity, price):
@@ -537,7 +617,7 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
 
 
 def paper_step(exchange, state, args, strategy_config, risk_config,
-               assessment_builder=automatic_assessment):
+               assessment_builder=automatic_assessment, notifier=None):
     daily = closed_candles(exchange, args.symbol, '1d', 1000)
     four_hour = closed_candles(exchange, args.symbol, '4h', 1000)
     trigger = closed_candles(exchange, args.symbol, '15m', 1000)
@@ -568,7 +648,7 @@ def paper_step(exchange, state, args, strategy_config, risk_config,
         try:
             _process_candle(exchange, state, args, strategy_config, risk_config, assessment_builder,
                             daily=d, four_hour=h, trigger=trigger[:index + 1],
-                            allow_entry=index == len(trigger) - 1)
+                            allow_entry=index == len(trigger) - 1, notifier=notifier)
         except BaseException:
             state.db.rollback()
             state.data = before
@@ -661,10 +741,18 @@ def main():
         args.allow_short,
     ]
     state = PaperState(args.state, identity, args.capital)
+    notifier = TelegramNotifier.from_env()
     try:
         while True:
             try:
-                paper_step(exchange, state, args, strategy_config, risk_config)
+                paper_step(
+                    exchange,
+                    state,
+                    args,
+                    strategy_config,
+                    risk_config,
+                    notifier=notifier,
+                )
             except (ccxt.NetworkError, ccxt.ExchangeNotAvailable) as error:
                 _emit(event='network_skip', reason=type(error).__name__)
                 if args.once:

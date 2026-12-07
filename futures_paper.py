@@ -102,6 +102,8 @@ class PaperState:
             }
         )
         if self.data["identity"] != identity:
+            self.db.close()
+            self.lock.close()
             raise ValueError(
                 "State belongs to another futures paper configuration; use another database"
             )
@@ -379,7 +381,15 @@ def _process_candle(
         state.data["trades"] = (state.data["trades"] + [trade])[-100:]
         state.data["position"] = None
         state.record_trade(trade)
-        _record_event(state, stamp, "exit", balance=state.data["balance"], **trade)
+        _record_event(
+            state,
+            stamp,
+            "exit",
+            price=trade["exit_price"],
+            regime=decision.regime.value,
+            balance=state.data["balance"],
+            **trade,
+        )
     elif decision.action in {Action.HOLD_LONG, Action.HOLD_SHORT}:
         rounded_stop = float(exchange.price_to_precision(args.symbol, decision.stop_price))
         state.data["position"]["stop_price"] = (max(position.stop_price, rounded_stop)
@@ -388,6 +398,8 @@ def _process_candle(
             state,
             stamp,
             "hold",
+            price=mark_price,
+            regime=decision.regime.value,
             side=position.side,
             mark_price=mark_price,
             stop_price=state.data['position']['stop_price'],
@@ -396,8 +408,15 @@ def _process_candle(
         )
     elif decision.action in {Action.ENTER_LONG, Action.ENTER_SHORT}:
         if not allow_entry or state.data.get('bankrupt') or state.data.get('recovery_halt'):
-            _record_event(state, stamp, 'blocked', mark_price=mark_price,
-                          reasons=['historical replay, unrecoverable gap or insolvent account: entry disabled'])
+            _record_event(
+                state,
+                stamp,
+                'blocked',
+                price=mark_price,
+                regime=decision.regime.value,
+                mark_price=mark_price,
+                reasons=['historical replay, unrecoverable gap or insolvent account: entry disabled'],
+            )
             _save_candle(state, daily_state, stamp, mark_price, risk_config)
             return
         side = "long" if decision.action == Action.ENTER_LONG else "short"
@@ -435,7 +454,15 @@ def _process_candle(
                 if not validate_liquidation_buffer(side, entry_price, plan.stop_price, liquidation):
                     raise ValueError('insufficient liquidation buffer')
             except (ValueError, RuntimeError, ccxt.InvalidOrder) as error:
-                _record_event(state, stamp, 'blocked', mark_price=mark_price, reasons=[str(error)])
+                _record_event(
+                    state,
+                    stamp,
+                    'blocked',
+                    price=mark_price,
+                    regime=decision.regime.value,
+                    mark_price=mark_price,
+                    reasons=[str(error)],
+                )
                 _save_candle(state, daily_state, stamp, mark_price, risk_config)
                 return
             state.data["balance"] -= entry_fee
@@ -454,6 +481,8 @@ def _process_candle(
                 state,
                 stamp,
                 "entry",
+                price=entry_price,
+                regime=decision.regime.value,
                 side=side,
                 entry_price=entry_price,
                 stop_price=plan.stop_price,
@@ -467,6 +496,8 @@ def _process_candle(
                 state,
                 stamp,
                 "blocked",
+                price=mark_price,
+                regime=decision.regime.value,
                 action=decision.action.value,
                 mark_price=mark_price,
                 open_interest=open_interest,
@@ -477,6 +508,7 @@ def _process_candle(
             state,
             stamp,
             "wait",
+            price=mark_price,
             regime=decision.regime.value,
             mark_price=mark_price,
             equity=equity,

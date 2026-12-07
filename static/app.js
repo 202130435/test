@@ -1,0 +1,387 @@
+"use strict";
+
+const uiState = {
+  selectedSymbol: "ALL",
+  selectedEvent: "ALL",
+  latestData: null,
+  calcTimer: null,
+};
+
+const esc = (value) =>
+  String(value ?? "-").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
+
+const money = (value) =>
+  value == null || Number.isNaN(Number(value))
+    ? "-"
+    : Number(value).toLocaleString("ko-KR", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+
+const priceFmt = (value) => {
+  if (value == null || Number.isNaN(Number(value))) return "-";
+  const num = Number(value);
+  const digits = Math.abs(num) >= 1000 ? 2 : Math.abs(num) >= 1 ? 4 : 6;
+  return num.toLocaleString("ko-KR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: digits,
+  });
+};
+
+const pct = (value) =>
+  value == null || Number.isNaN(Number(value))
+    ? "-"
+    : `${Number(value).toFixed(2)}%`;
+
+const when = (value) =>
+  value ? new Date(Number(value)).toLocaleString("ko-KR") : "-";
+
+const pnlClass = (value) => (Number(value) >= 0 ? "positive" : "negative");
+
+function filteredAccounts(data) {
+  if (!data || !Array.isArray(data.accounts)) return [];
+  if (uiState.selectedSymbol === "ALL") return data.accounts;
+  return data.accounts.filter((a) => a.symbol === uiState.selectedSymbol);
+}
+
+function renderSummary(data) {
+  const s = data.summary || {};
+  const strip = document.querySelector("#summary-strip");
+  const winText = s.total_closed_trades
+    ? `${pct(s.overall_win_rate)} (${s.total_winning_trades}승 ${s.total_losing_trades}패)`
+    : "-";
+  strip.innerHTML = [
+    `<div class="kpi"><span>총 가상 잔고</span><strong>${money(s.total_balance)} USDT</strong></div>`,
+    `<div class="kpi"><span>총 실현 손익</span><strong class="${pnlClass(s.total_closed_net_pnl)}">${money(s.total_closed_net_pnl)} USDT</strong></div>`,
+    `<div class="kpi"><span>전체 승률</span><strong>${esc(winText)}</strong></div>`,
+    `<div class="kpi"><span>활성 포지션</span><strong>${Number(s.active_positions || 0)}개</strong></div>`,
+    `<div class="kpi"><span>지연 / 중단 계좌</span><strong class="${s.stale_or_halted_accounts > 0 ? "negative" : ""}">${Number(s.stale_or_halted_accounts || 0)}개</strong></div>`,
+  ].join("");
+}
+
+function renderAccounts(accounts) {
+  const container = document.querySelector("#accounts");
+  if (!accounts.length) {
+    container.innerHTML =
+      '<div class="empty">표시할 모의매매 계좌 데이터가 없습니다.</div>';
+    return;
+  }
+  container.innerHTML = accounts
+    .map((a) => {
+      const side = a.position ? a.position.side.toUpperCase() : "대기";
+      const sideClass = a.position ? a.position.side.toLowerCase() : "neutral";
+      const regime = String(a.regime || "unknown").toLowerCase();
+      const risk = a.risk_summary || {};
+      const gaugePct = Math.max(0, Math.min(100, Number(risk.daily_loss_pct || 0)));
+      const posInfo = a.position
+        ? `진입 ${priceFmt(a.position.entry_price)} · 손절 ${priceFmt(a.position.stop_price)} · 수량 ${esc(a.position.quantity)}`
+        : "현재 보유 포지션 없음";
+      const staleBadge = a.is_stale
+        ? '<span class="badge stale">지연 경고</span>'
+        : "";
+      const haltBanner = risk.halted
+        ? `<div class="halt-banner">거래 중단: ${esc(risk.halt_reason || "리스크 한도 도달")}</div>`
+        : "";
+      return `<article class="card ${risk.halted ? "halted" : ""}">
+        <div class="card-head">
+          <span class="symbol-name">${esc(a.symbol)}</span>
+          <div class="badges">
+            <span class="badge ${esc(regime)}">${esc(regime)}</span>
+            <span class="badge ${esc(sideClass)}">${esc(side)}</span>
+            ${staleBadge}
+          </div>
+        </div>
+        <div class="balance-block">
+          <span>가상 잔고</span>
+          <strong>${money(a.balance)} USDT</strong>
+        </div>
+        <div class="pos-detail">${posInfo}</div>
+        <div class="gauge-block">
+          <div class="gauge-head">
+            <span>일일 손실 한도 (3R)</span>
+            <span>${money(risk.daily_loss_used)} / ${money(risk.daily_loss_limit)} (${pct(gaugePct)})</span>
+          </div>
+          <progress class="gauge-progress" max="100" value="${gaugePct.toFixed(1)}"></progress>
+        </div>
+        <div class="submetrics">
+          <div><span>당일 거래</span><b>${Number(risk.trade_count || 0)} / ${Number(risk.max_daily_trades || 6)}회</b></div>
+          <div><span>연속 손실</span><b>${Number(risk.consecutive_losses || 0)} / ${Number(risk.max_consecutive_losses || 3)}회</b></div>
+          <div><span>수익률</span><b class="${pnlClass(a.return_pct)}">${pct(a.return_pct)}</b></div>
+          <div><span>마지막 봉</span><b>${when(a.last_candle)}</b></div>
+        </div>
+        ${haltBanner}
+      </article>`;
+    })
+    .join("");
+}
+
+function buildCombinedCurve(accounts) {
+  if (!accounts.length) return [];
+  if (accounts.length === 1) return accounts[0].equity_curve || [];
+  const initialTotal = accounts.reduce(
+    (sum, a) => sum + Number(a.initial_capital || 0),
+    0
+  );
+  const trades = accounts
+    .flatMap((a) =>
+      (a.equity_curve || [])
+        .slice(1)
+        .map((pt) => ({ timestamp: pt.timestamp, net_pnl: Number(pt.net_pnl || 0) }))
+    )
+    .sort((a, b) => a.timestamp - b.timestamp);
+  let equity = initialTotal;
+  const curve = [{ timestamp: trades[0]?.timestamp || 0, equity, net_pnl: 0 }];
+  for (const t of trades) {
+    equity += t.net_pnl;
+    curve.push({ timestamp: t.timestamp, equity, net_pnl: t.net_pnl });
+  }
+  return curve;
+}
+
+function renderPerformanceAndChart(accounts) {
+  const perf = document.querySelector("#perf-summary");
+  const chart = document.querySelector("#equity-chart");
+  const caption = document.querySelector("#curve-caption");
+
+  if (!accounts.length) {
+    perf.innerHTML = "";
+    chart.innerHTML = '<div class="empty">표시할 성과 데이터가 없습니다.</div>';
+    return;
+  }
+
+  const totalInitial = accounts.reduce((s, a) => s + Number(a.initial_capital || 0), 0);
+  const totalNet = accounts.reduce((s, a) => s + Number(a.closed_net_pnl || 0), 0);
+  const totalFees = accounts.reduce((s, a) => s + Number(a.total_fees || 0), 0);
+  const totalTrades = accounts.reduce((s, a) => s + Number(a.closed_trades || 0), 0);
+  const totalWins = accounts.reduce((s, a) => s + Number(a.winning_trades || 0), 0);
+  const totalLosses = accounts.reduce((s, a) => s + Number(a.losing_trades || 0), 0);
+  const returnPct = totalInitial > 0 ? (totalNet / totalInitial) * 100 : 0;
+  const winRate = totalTrades > 0 ? (totalWins / totalTrades) * 100 : 0;
+  const worstMddPct = Math.max(...accounts.map((a) => Number(a.max_drawdown_pct || 0)), 0);
+  const worstMddAmt = Math.max(...accounts.map((a) => Number(a.max_drawdown_amount || 0)), 0);
+
+  perf.innerHTML = [
+    `<div class="perf-item"><span>누적 수익률</span><b class="${pnlClass(returnPct)}">${pct(returnPct)}</b></div>`,
+    `<div class="perf-item"><span>승률</span><b>${totalTrades ? `${pct(winRate)} (${totalWins}승 ${totalLosses}패)` : "-"}</b></div>`,
+    `<div class="perf-item"><span>최대 낙폭 (MDD)</span><b class="${worstMddAmt > 0 ? "negative" : ""}">${worstMddAmt > 0 ? `-${pct(worstMddPct)} (-${money(worstMddAmt)})` : "0.00%"}</b></div>`,
+    `<div class="perf-item"><span>누적 수수료</span><b>${money(totalFees)} USDT</b></div>`,
+  ].join("");
+
+  const curve = buildCombinedCurve(accounts);
+  caption.textContent = `${uiState.selectedSymbol === "ALL" ? "전체 합산" : uiState.selectedSymbol} · ${Math.max(0, curve.length - 1)}건 청산 기준`;
+
+  if (curve.length < 2) {
+    chart.innerHTML = '<div class="empty">청산 거래가 1건 이상 쌓이면 누적 수익 곡선이 표시됩니다.</div>';
+    return;
+  }
+
+  const width = 620;
+  const height = 200;
+  const padL = 56;
+  const padR = 16;
+  const padT = 16;
+  const padB = 26;
+  const values = curve.map((p) => Number(p.equity));
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const span = maxVal - minVal || Math.max(Math.abs(maxVal) * 0.02, 1);
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const coords = curve.map((p, idx) => {
+    const x = padL + (idx / (curve.length - 1)) * plotW;
+    const y = padT + (1 - (Number(p.equity) - minVal) / span) * plotH;
+    return { x, y, equity: Number(p.equity) };
+  });
+
+  const polyline = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+  const area = `${padL},${(padT + plotH).toFixed(1)} ${polyline} ${(padL + plotW).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+  const isUp = coords[coords.length - 1].equity >= coords[0].equity;
+  const stroke = isUp ? "#2dd4a7" : "#fb7185";
+  const fill = isUp ? "rgba(45,212,167,0.16)" : "rgba(251,113,133,0.16)";
+  const baseY = coords[0].y.toFixed(1);
+
+  const circles = coords
+    .map((c) => `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3" fill="${stroke}"></circle>`)
+    .join("");
+
+  chart.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="누적 수익 곡선">
+    <line x1="${padL}" y1="${baseY}" x2="${width - padR}" y2="${baseY}" stroke="#334155" stroke-dasharray="4 4"></line>
+    <polygon points="${area}" fill="${fill}"></polygon>
+    <polyline points="${polyline}" fill="none" stroke="${stroke}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"></polyline>
+    ${circles}
+    <text x="6" y="${padT + 10}" fill="#93a3bc" font-size="11">${esc(money(maxVal))}</text>
+    <text x="6" y="${padT + plotH}" fill="#93a3bc" font-size="11">${esc(money(minVal))}</text>
+    <text x="${padL}" y="${height - 6}" fill="#93a3bc" font-size="11">시작 (${esc(money(coords[0].equity))})</text>
+    <text x="${width - padR}" y="${height - 6}" text-anchor="end" fill="#93a3bc" font-size="11">현재 (${esc(money(coords[coords.length - 1].equity))})</text>
+  </svg>`;
+}
+
+function renderTables(accounts) {
+  const trades = accounts
+    .flatMap((a) => (a.recent_trades || []).map((t) => ({ ...t, symbol: a.symbol })))
+    .sort((a, b) => b.closed_at - a.closed_at)
+    .slice(0, 30);
+
+  document.querySelector("#trades-count").textContent = `${trades.length}건`;
+  document.querySelector("#trades").innerHTML = trades.length
+    ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입가</th><th>청산가</th><th>순손익</th><th>수수료</th><th>사유</th></tr></thead><tbody>${trades
+        .map(
+          (t) => `<tr>
+        <td>${when(t.closed_at)}</td>
+        <td>${esc(t.symbol)}</td>
+        <td>${esc(String(t.side || "").toUpperCase())}</td>
+        <td>${priceFmt(t.entry_price)}</td>
+        <td>${priceFmt(t.exit_price)}</td>
+        <td class="${pnlClass(t.net_pnl)}">${money(t.net_pnl)}</td>
+        <td>${money(t.fees)}</td>
+        <td class="reason-cell">${esc(t.reason)}</td>
+      </tr>`
+        )
+        .join("")}</tbody></table>`
+    : '<div class="empty">아직 청산된 거래가 없습니다.</div>';
+
+  const events = accounts
+    .flatMap((a) => (a.recent_events || []).map((e) => ({ ...e, symbol: a.symbol })))
+    .filter((e) => uiState.selectedEvent === "ALL" || e.event === uiState.selectedEvent)
+    .sort((a, b) => b.candle - a.candle)
+    .slice(0, 40);
+
+  document.querySelector("#events").innerHTML = events.length
+    ? `<table><thead><tr><th>시간</th><th>종목</th><th>판단</th><th>가격</th><th>사유</th></tr></thead><tbody>${events
+        .map(
+          (e) => `<tr>
+        <td>${when(e.candle)}</td>
+        <td>${esc(e.symbol)}</td>
+        <td>${esc(e.event)}</td>
+        <td>${priceFmt(e.price ?? e.payload?.price)}</td>
+        <td class="reason-cell">${esc(e.reason || "-")}</td>
+      </tr>`
+        )
+        .join("")}</tbody></table>`
+    : '<div class="empty">선택한 조건의 전략 판단 이력이 없습니다.</div>';
+}
+
+function render(data) {
+  uiState.latestData = data;
+  const pill = document.querySelector("#status-pill");
+  const updated = new Date(data.generated_at).toLocaleTimeString("ko-KR");
+  const warnCount = Number(data.summary?.stale_or_halted_accounts || 0);
+  pill.textContent = warnCount > 0 ? `갱신 ${updated} · 주의 ${warnCount}` : `갱신 ${updated} · 정상`;
+  pill.classList.toggle("warn", warnCount > 0);
+
+  renderSummary(data);
+  const accounts = filteredAccounts(data);
+  renderAccounts(accounts);
+  renderPerformanceAndChart(accounts);
+  renderTables(accounts);
+
+  document.querySelector("#errors").innerHTML = (data.errors || [])
+    .map((e) => `<div class="error">${esc(e.database)}: ${esc(e.error)}</div>`)
+    .join("");
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("/api/dashboard");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    render(await response.json());
+  } catch (error) {
+    document.querySelector("#errors").innerHTML = `<div class="error">대시보드를 불러오지 못했습니다: ${esc(error.message)}</div>`;
+  }
+}
+
+async function runRiskCalculator() {
+  const errorBox = document.querySelector("#calc-error");
+  const resultBox = document.querySelector("#calc-result");
+  const payload = {
+    side: document.querySelector("#calc-side").value,
+    equity: Number(document.querySelector("#calc-equity").value),
+    risk_pct: Number(document.querySelector("#calc-risk-pct").value),
+    leverage: Number(document.querySelector("#calc-leverage").value),
+    entry_price: Number(document.querySelector("#calc-entry").value),
+    stop_price: Number(document.querySelector("#calc-stop").value),
+    fee_pct: Number(document.querySelector("#calc-fee").value),
+    slippage_pct: Number(document.querySelector("#calc-slippage").value),
+  };
+
+  try {
+    const response = await fetch("/api/calc-risk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      errorBox.textContent = body.detail || "입력값을 확인해 주세요.";
+      errorBox.classList.remove("hidden");
+      resultBox.innerHTML = "";
+      return;
+    }
+    errorBox.classList.add("hidden");
+    errorBox.textContent = "";
+    resultBox.innerHTML = [
+      `<div class="calc-cell"><span>권장 수량</span><b>${esc(Number(body.quantity).toFixed(6))}</b></div>`,
+      `<div class="calc-cell"><span>손절 거리</span><b>${pct(body.stop_distance_pct)}</b></div>`,
+      `<div class="calc-cell"><span>명목가치</span><b>${money(body.notional)} USDT</b></div>`,
+      `<div class="calc-cell"><span>필요 증거금 (${esc(body.leverage)}x)</span><b>${money(body.required_margin)} USDT</b></div>`,
+      `<div class="calc-cell"><span>1R 허용 손실액</span><b>${money(body.risk_budget)} USDT</b></div>`,
+      `<div class="calc-cell"><span>예상 수수료 + 슬리피지</span><b>${money(Number(body.estimated_fees) + Number(body.estimated_slippage))} USDT</b></div>`,
+      `<div class="calc-cell"><span>1R 익절 참고가</span><b class="positive">${priceFmt(body.take_profit_1r)}</b></div>`,
+      `<div class="calc-cell"><span>2R / 3R 익절 참고가</span><b class="positive">${priceFmt(body.take_profit_2r)} / ${priceFmt(body.take_profit_3r)}</b></div>`,
+    ].join("");
+  } catch (error) {
+    errorBox.textContent = `계산 요청 실패: ${error.message}`;
+    errorBox.classList.remove("hidden");
+  }
+}
+
+function scheduleCalc() {
+  clearTimeout(uiState.calcTimer);
+  uiState.calcTimer = setTimeout(runRiskCalculator, 200);
+}
+
+function bindEvents() {
+  document.querySelector("#symbol-tabs").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-symbol]");
+    if (!btn) return;
+    uiState.selectedSymbol = btn.dataset.symbol;
+    document.querySelectorAll("#symbol-tabs .tab-btn").forEach((el) => {
+      el.classList.toggle("active", el === btn);
+    });
+    if (uiState.latestData) render(uiState.latestData);
+  });
+
+  document.querySelector("#event-tabs").addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-event]");
+    if (!btn) return;
+    uiState.selectedEvent = btn.dataset.event;
+    document.querySelectorAll("#event-tabs .tab-btn").forEach((el) => {
+      el.classList.toggle("active", el === btn);
+    });
+    if (uiState.latestData) render(uiState.latestData);
+  });
+
+  document.querySelector("#refresh-btn").addEventListener("click", refresh);
+
+  const form = document.querySelector("#risk-form");
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    runRiskCalculator();
+  });
+  form.addEventListener("input", scheduleCalc);
+  form.addEventListener("change", scheduleCalc);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  bindEvents();
+  refresh();
+  runRiskCalculator();
+  setInterval(refresh, 30000);
+});

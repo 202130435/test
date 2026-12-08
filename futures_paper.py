@@ -6,6 +6,7 @@ import copy
 from datetime import datetime, timezone
 import json
 import math
+import signal
 import sqlite3
 import sys
 import time
@@ -693,17 +694,29 @@ def main():
         args.allow_short,
     ]
     state = PaperState(args.state, identity, args.capital)
+    stop_requested = False
+
+    def _request_stop(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    signal.signal(signal.SIGINT, _request_stop)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _request_stop)
+
     try:
-        while True:
+        while not stop_requested:
             try:
                 paper_step(exchange, state, args, strategy_config, risk_config)
             except (ccxt.NetworkError, ccxt.ExchangeNotAvailable) as error:
                 _emit(event='network_skip', reason=type(error).__name__)
                 if args.once:
                     raise
-            if args.once:
+            if args.once or stop_requested:
                 break
-            time.sleep(args.interval)
+            deadline = time.monotonic() + args.interval
+            while not stop_requested and time.monotonic() < deadline:
+                time.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
     finally:
         state.db.close()
         state.lock.close()

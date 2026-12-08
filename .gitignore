@@ -13,3 +13,5 @@ id_rsa*
 *.log
 backups/
 exports/
+data/
+

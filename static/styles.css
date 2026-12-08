@@ -145,6 +145,139 @@ body {
   filter: brightness(1.08);
 }
 
+.runner-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+}
+
+.runner-status-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.runner-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #475569;
+  flex-shrink: 0;
+}
+
+.runner-dot.running {
+  background: var(--green);
+  box-shadow: 0 0 0 4px rgba(45, 212, 167, 0.2);
+}
+
+.runner-dot.error {
+  background: var(--red);
+  box-shadow: 0 0 0 4px rgba(251, 113, 133, 0.2);
+}
+
+.runner-text strong {
+  display: block;
+  font-size: 14px;
+}
+
+.runner-sub {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.runner-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.runner-symbols {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.chip-check {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+.chip-check input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.chip-check span {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  transition: all 0.15s ease;
+}
+
+.chip-check input:checked + span {
+  border-color: rgba(96, 165, 250, 0.7);
+  background: rgba(96, 165, 250, 0.16);
+  color: var(--text);
+}
+
+.btn-start,
+.btn-stop {
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 13px;
+  padding: 8px 16px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+
+.btn-start {
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #04130e;
+}
+
+.btn-stop {
+  background: rgba(251, 113, 133, 0.16);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+}
+
+.btn-start:hover:not(:disabled),
+.btn-stop:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.btn-start:disabled,
+.btn-stop:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.runner-feedback {
+  flex-basis: 100%;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(159, 18, 57, 0.32);
+  color: #fecdd3;
+  font-size: 12px;
+}
+
 .summary-strip {
   display: grid;
   grid-template-columns: repeat(5, 1fr);

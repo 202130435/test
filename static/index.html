@@ -28,6 +28,26 @@
       </div>
     </header>
 
+    <section class="runner-bar" id="runner-bar" aria-label="모의매매 실행 제어">
+      <div class="runner-status-wrap">
+        <span class="runner-dot" id="runner-dot"></span>
+        <div class="runner-text">
+          <strong id="runner-title">모의매매 대기 중</strong>
+          <span class="runner-sub" id="runner-sub">종목을 선택하고 [▶ 시작]을 누르면 백그라운드 수집이 시작됩니다.</span>
+        </div>
+      </div>
+      <div class="runner-actions">
+        <div class="runner-symbols" id="runner-symbols" role="group" aria-label="실행 종목 선택">
+          <label class="chip-check"><input type="checkbox" value="BTC" checked><span>BTC</span></label>
+          <label class="chip-check"><input type="checkbox" value="ETH" checked><span>ETH</span></label>
+          <label class="chip-check"><input type="checkbox" value="SOL" checked><span>SOL</span></label>
+        </div>
+        <button type="button" class="btn-start" id="runner-start-btn">▶ 시작</button>
+        <button type="button" class="btn-stop" id="runner-stop-btn" disabled>■ 중지</button>
+      </div>
+      <div class="runner-feedback hidden" id="runner-feedback" role="status"></div>
+    </section>
+
     <section class="summary-strip" id="summary-strip" aria-label="전체 요약"></section>
 
     <section class="section">

@@ -103,6 +103,7 @@ services:
       - "8000"
     environment:
       PAPER_DATA_DIR: /data
+      PAPER_RUNNER_ENABLED: "false"
     volumes:
       - paper-data:/data
     ports:

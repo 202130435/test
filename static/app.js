@@ -5,6 +5,8 @@ const uiState = {
   selectedEvent: "ALL",
   latestData: null,
   calcTimer: null,
+  runnerBusy: false,
+  runnerMessage: "",
 };
 
 const esc = (value) =>
@@ -268,6 +270,58 @@ function renderTables(accounts) {
     : '<div class="empty">선택한 조건의 전략 판단 이력이 없습니다.</div>';
 }
 
+function renderRunner(runner) {
+  const bar = document.querySelector("#runner-bar");
+  if (!bar) return;
+  if (!runner || runner.enabled === false) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+
+  const dot = document.querySelector("#runner-dot");
+  const title = document.querySelector("#runner-title");
+  const sub = document.querySelector("#runner-sub");
+  const startBtn = document.querySelector("#runner-start-btn");
+  const stopBtn = document.querySelector("#runner-stop-btn");
+  const feedback = document.querySelector("#runner-feedback");
+
+  const workers = Object.values(runner.workers || {});
+  const errored = workers.filter((w) => w.state === "error");
+  const runningSymbols = runner.running_symbols || [];
+
+  dot.classList.toggle("running", Boolean(runner.running));
+  dot.classList.toggle("error", !runner.running && errored.length > 0);
+
+  if (runner.running) {
+    title.textContent = `모의매매 실행 중 (${runningSymbols.join(", ")})`;
+    const stateParts = workers.map(
+      (w) =>
+        `${w.symbol}: ${w.state === "running" ? "실행 중" : w.state === "error" ? "오류" : "대기"}`
+    );
+    sub.textContent = stateParts.join(" · ");
+  } else {
+    title.textContent = "모의매매 대기 중";
+    sub.textContent = "종목을 선택하고 [▶ 시작]을 누르면 백그라운드 수집이 시작됩니다.";
+  }
+
+  startBtn.disabled = uiState.runnerBusy;
+  stopBtn.disabled = uiState.runnerBusy || !runner.running;
+
+  const errorMessages = [];
+  if (uiState.runnerMessage) errorMessages.push(uiState.runnerMessage);
+  for (const w of errored) {
+    if (w.last_log) errorMessages.push(`${w.symbol}: ${w.last_log}`);
+  }
+  if (errorMessages.length) {
+    feedback.textContent = errorMessages.join(" | ");
+    feedback.classList.remove("hidden");
+  } else {
+    feedback.textContent = "";
+    feedback.classList.add("hidden");
+  }
+}
+
 function render(data) {
   uiState.latestData = data;
   const pill = document.querySelector("#status-pill");
@@ -276,6 +330,7 @@ function render(data) {
   pill.textContent = warnCount > 0 ? `갱신 ${updated} · 주의 ${warnCount}` : `갱신 ${updated} · 정상`;
   pill.classList.toggle("warn", warnCount > 0);
 
+  renderRunner(data.runner);
   renderSummary(data);
   const accounts = filteredAccounts(data);
   renderAccounts(accounts);
@@ -285,6 +340,47 @@ function render(data) {
   document.querySelector("#errors").innerHTML = (data.errors || [])
     .map((e) => `<div class="error">${esc(e.database)}: ${esc(e.error)}</div>`)
     .join("");
+}
+
+async function controlRunner(action) {
+  let payload = {};
+  if (action === "start") {
+    const checked = Array.from(
+      document.querySelectorAll('#runner-symbols input[type="checkbox"]:checked')
+    ).map((el) => el.value);
+    if (!checked.length) {
+      uiState.runnerMessage = "시작할 종목을 최소 1개 이상 선택해 주세요.";
+      if (uiState.latestData) renderRunner(uiState.latestData.runner);
+      return;
+    }
+    payload = { symbols: checked };
+  }
+
+  uiState.runnerBusy = true;
+  uiState.runnerMessage = "";
+  if (uiState.latestData) renderRunner(uiState.latestData.runner);
+
+  try {
+    const response = await fetch(`/api/runner/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      uiState.runnerMessage = body.detail || "실행 제어 요청에 실패했습니다.";
+    } else if (uiState.latestData) {
+      uiState.latestData.runner = body;
+    }
+  } catch (error) {
+    uiState.runnerMessage = `실행 제어 오류: ${error.message}`;
+  } finally {
+    uiState.runnerBusy = false;
+    await refresh();
+    if (action === "start") {
+      setTimeout(refresh, 2000);
+    }
+  }
 }
 
 async function refresh() {
@@ -369,6 +465,8 @@ function bindEvents() {
   });
 
   document.querySelector("#refresh-btn").addEventListener("click", refresh);
+  document.querySelector("#runner-start-btn").addEventListener("click", () => controlRunner("start"));
+  document.querySelector("#runner-stop-btn").addEventListener("click", () => controlRunner("stop"));
 
   const form = document.querySelector("#risk-form");
   form.addEventListener("submit", (event) => {

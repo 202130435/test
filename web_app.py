@@ -1,6 +1,7 @@
-"""Read-only unified web dashboard and 1R risk calculator for futures paper trading."""
+"""Unified web dashboard, local paper-runner control, and 1R risk calculator."""
 
-from contextlib import closing
+import atexit
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 import json
 import logging
@@ -10,32 +11,75 @@ from pathlib import Path
 import sqlite3
 import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from futures_risk import DailyRiskState, RiskConfig, build_trade_plan
+from paper_runner import PaperRunnerManager
 
 
-DATA_DIRECTORY = Path(os.environ.get("PAPER_DATA_DIR", "/data"))
-STATIC_DIRECTORY = Path(__file__).resolve().parent / "static"
+BASE_DIRECTORY = Path(__file__).resolve().parent
+STATIC_DIRECTORY = BASE_DIRECTORY / "static"
+
+
+def _default_data_directory():
+    configured = os.environ.get("PAPER_DATA_DIR")
+    if configured:
+        return Path(configured)
+    docker_dir = Path("/data")
+    if docker_dir.is_dir() and os.access(docker_dir, os.R_OK):
+        return docker_dir
+    return BASE_DIRECTORY / "data"
+
+
+DATA_DIRECTORY = _default_data_directory()
 RECENT_LIMIT = 20
 STALE_THRESHOLD_SECONDS = 1800.0
 DEFAULT_RISK_FRACTION = 0.005
 DEFAULT_DAILY_LOSS_R = 3.0
 DEFAULT_MAX_DAILY_TRADES = 6
 DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
+FALSY_ENV = {"0", "false", "no", "off"}
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 logger = logging.getLogger(__name__)
 
+
+def _active_data_directory():
+    configured = os.environ.get("PAPER_DATA_DIR")
+    return Path(configured) if configured else DATA_DIRECTORY
+
+
+def _runner_enabled():
+    raw = os.environ.get("PAPER_RUNNER_ENABLED", "true").strip().lower()
+    return raw not in FALSY_ENV
+
+
+runner_manager = PaperRunnerManager(
+    _active_data_directory,
+    enabled_getter=_runner_enabled,
+)
+atexit.register(runner_manager.stop_all)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        runner_manager.stop_all()
+
+
 app = FastAPI(
     title="CoinPilot Lab Dashboard",
-    description="Read-only status and 1R risk calculator for BTC, ETH, and SOL paper traders.",
-    version="2.0.0",
+    description="Unified status, local runner control, and 1R risk calculator for BTC, ETH, and SOL paper traders.",
+    version="2.1.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    lifespan=lifespan,
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIRECTORY)), name="static")
 
@@ -49,6 +93,10 @@ class RiskCalcRequest(BaseModel):
     stop_price: float
     fee_pct: float = 0.05
     slippage_pct: float = 0.05
+
+
+class RunnerControlRequest(BaseModel):
+    symbols: list[str] | None = None
 
 
 def _database_connection(path):
@@ -342,8 +390,8 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None
     }
 
 
-def discover_databases(data_directory=DATA_DIRECTORY):
-    directory = Path(data_directory)
+def discover_databases(data_directory=None):
+    directory = Path(data_directory) if data_directory is not None else _active_data_directory()
     if not directory.is_dir():
         return []
     return sorted(directory.glob("*.sqlite3"))
@@ -386,7 +434,7 @@ def _build_summary(accounts):
     }
 
 
-def build_dashboard(data_directory=DATA_DIRECTORY, recent_limit=RECENT_LIMIT):
+def build_dashboard(data_directory=None, recent_limit=RECENT_LIMIT):
     accounts = []
     errors = []
     for path in discover_databases(data_directory):
@@ -399,10 +447,25 @@ def build_dashboard(data_directory=DATA_DIRECTORY, recent_limit=RECENT_LIMIT):
             )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "runner": runner_manager.status(),
         "summary": _build_summary(accounts),
         "accounts": accounts,
         "errors": errors,
     }
+
+
+def _require_local_runner_access(request: Request):
+    if not runner_manager.enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="읽기 전용 모드에서는 웹 실행 제어가 비활성화되어 있습니다.",
+        )
+    client_host = request.client.host if request.client else None
+    if client_host not in LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="모의매매 실행 제어는 로컬 접속(127.0.0.1)에서만 허용됩니다.",
+        )
 
 
 @app.middleware("http")
@@ -428,12 +491,43 @@ async def security_headers(request, call_next):
 @app.get("/health")
 def health():
     databases = discover_databases()
-    return {"status": "ok", "databases": len(databases)}
+    return {
+        "status": "ok",
+        "databases": len(databases),
+        "runner_running": runner_manager.status()["running"],
+    }
 
 
 @app.get("/api/dashboard")
 def dashboard_api():
     return JSONResponse(build_dashboard())
+
+
+@app.get("/api/runner/status")
+def runner_status_api():
+    return JSONResponse(runner_manager.status())
+
+
+@app.post("/api/runner/start")
+def runner_start_api(request: Request, payload: RunnerControlRequest | None = None):
+    _require_local_runner_access(request)
+    symbols = payload.symbols if payload is not None else None
+    try:
+        return JSONResponse(runner_manager.start(symbols))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+
+
+@app.post("/api/runner/stop")
+def runner_stop_api(request: Request, payload: RunnerControlRequest | None = None):
+    _require_local_runner_access(request)
+    symbols = payload.symbols if payload is not None else None
+    try:
+        return JSONResponse(runner_manager.stop(symbols))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.post("/api/calc-risk")

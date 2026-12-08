@@ -140,13 +140,25 @@ SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP와 �
 3. Binance Futures 테스트넷 주문 실행기
 4. 부분 체결, 주문 응답 유실과 재시작 상태 동기화
 
-## 기술과 문서
+## 기술 스택 및 문서
 
-- Python 3.12, CCXT, FastAPI, SQLite
-- Docker Compose, systemd
+| 영역 | 기술 스택 | 용도 |
+|---|---|---|
+| 언어 · 런타임 | Python 3.12 (`python:3.12-slim`) | 전략 엔진, 모의매매 실행기, 데이터 도구, 웹 서버 |
+| 시세 · 거래소 연동 | `ccxt` (`4.5.87`) | Binance 공개 OHLCV(1D/4H/15m), OI, 펀딩비 이력 조회 |
+| 백엔드 · API | `FastAPI` (`0.162.5`), `Uvicorn` (`0.54.0`), `Pydantic` | 읽기 전용 대시보드 API(`/api/dashboard`), 1R 계산기(`/api/calc-risk`), 정적 파일 서빙, 보안 헤더(CSP) |
+| 프론트엔드 | Vanilla HTML5, CSS3, ES6+ JavaScript, Pure SVG | 외부 CDN·npm 빌드 없는 다크 반응형 대시보드, 오프라인 SVG 누적 수익 곡선, 1R 계산기 UI |
+| 데이터 · 동시성 | `SQLite` (WAL 모드, 읽기 전용 URI), `portalocker` (`3.2.0`) | 상태·이벤트·청산 거래·펀딩비 영구 저장, 프로세스 중복 실행 방지 잠금 |
+| 알림 (PR #1) | Python 표준 라이브러리 `urllib.request`, Telegram Bot API | 외부 패키지 없이 진입·청산·차단 모바일 브리핑 전송 |
+| 테스트 | `pytest` (`9.1.1`), `httpx` (`0.28.1`, dev 전용) | 전략·리스크·모의매매·대시보드·회귀 자동 테스트 |
+| 배포 · 운영 | `Docker`, `Docker Compose`, `systemd` | BTC/ETH/SOL 24시간 컨테이너 운영, 자동 재시작, 헬스체크, 일일 DB 백업 |
+
+### 관련 문서
+
 - [선물 전략 명세](STRATEGY.md)
 - [강의 기반 체크리스트·리스크 규칙](COURSE_SPEC.md)
 - [VPS 배포와 백업](DEPLOYMENT.md)
+- [코드 검토 반영 기록](REMEDIATION.md)
 
 기본 실행은 실제 시세를 이용한 로컬 모의매매입니다. Binance 테스트넷 주문과는 다릅니다.
 

@@ -34,11 +34,12 @@ CoinPilot Lab은 다음 과정을 하나의 서비스로 연결합니다.
 | 진입 근거 분석 | 상대거래량·20봉 VWAP 근접·공개 OI 수신 확인. 다이버전스·트랩은 함수만 구현 | 부분 구현 |
 | 리스크 관리 | 거래당 손실, 일일 손실, 레버리지와 거래 횟수 제한 | 완료 |
 | 매매 기록 | 전략 판단, 진입·청산, 수수료와 손익을 SQLite에 저장 | 완료 |
-| 웹 대시보드 | 잔고, 포지션, 누적 손익, 최근 거래와 판단 조회 | 완료 |
+| 웹 대시보드 | 잔고, 포지션, 수익률·승률·MDD·SVG 수익 곡선, 3R 일일 손실 게이지, 1R 포지션 계산기(`POST /api/calc-risk`), 최근 거래·판단 필터 | 완료 |
 | VPS 운영 | Docker 기반 24시간 실행, 자동 재시작과 매일 백업 | 완료 |
+| 텔레그램 브리핑 알림 | 진입·청산·(선택)차단 모바일 브리핑 및 1R/2R/3R 참고가 (`feat/telegram-briefing`, PR #1) | PR 대기 |
 | 백테스트 보고서 | 과거 데이터 기반 수익률·최대 낙폭·위험 분석 | 예정 |
 | 선물 테스트넷 주문 | Binance Futures 테스트넷 주문과 체결 검증 | 예정 |
-| 사용자 계정·알림 | 계정별 전략 분리와 진입·청산·위험 알림 | 예정 |
+| 사용자 계정 분리 | 계정별 전략·데이터 분리 | 예정 |
 
 ## 서비스 이용 흐름
 
@@ -69,7 +70,7 @@ flowchart LR
     C --> D[모의 체결 엔진]
     D --> E[(SQLite)]
     E --> F[FastAPI]
-    F --> G[웹·모바일 대시보드]
+    F --> G[통합 정적 웹 대시보드 · 1R 계산기]
     E --> H[자동 백업·CSV 내보내기]
 ```
 
@@ -77,9 +78,10 @@ flowchart LR
 |---|---|
 | `futures_strategy.py` | 시장 사이클과 진입·청산 후보 판단 |
 | `futures_risk.py` | 포지션 크기, 수수료와 손실 한도 계산 |
-| `futures_paper.py` | 공개 시세 기반 모의 체결과 상태 저장 |
+| `futures_paper.py` | 공개 시세 기반 모의 체결과 상태·이벤트 저장 |
 | `paper_data.py` | 상태 확인, 안전한 백업과 CSV·JSON 내보내기 |
-| `web_app.py` | 읽기 전용 웹 대시보드와 JSON API |
+| `web_app.py` | 읽기 전용 대시보드 API(`/api/dashboard`), 1R 계산기 API(`/api/calc-risk`), 정적 자산 서빙 |
+| `static/` | `index.html`, `styles.css`, `app.js` (오프라인 SVG 수익 곡선·필터·1R 계산기 UI) |
 
 ## 예상 수익 모델
 
@@ -105,8 +107,22 @@ flowchart LR
 - 모든 전략 판단과 거래 결과의 SQLite 기록
 - Docker Compose와 systemd 기반 VPS 운영
 - 실행 중 DB 백업과 CSV·JSON 내보내기
-- 모바일 대응 읽기 전용 웹 대시보드
-- 자동 테스트 80개
+- 모바일 대응 통합 정적 웹 대시보드(`static/`), 성과 지표(수익률·승률·MDD·SVG 수익 곡선), 3R 일일 손실 게이지, 실전 1R 포지션 계산기(`POST /api/calc-risk`)
+- 자동 테스트 84개 (현재 브랜치 기준)
+
+### 최근 작업 기록 — 2026-12-06
+
+1. **Phase 1 검토 보완 (`fix/phase1-review`)**
+   - `web_app.py`에 `trades` 기반 수익률(`return_pct`), 승률(`win_rate`), 최대 낙폭(`max_drawdown_pct`, `max_drawdown_amount`) 계산 및 이벤트 가격·`entry` 사유 폴백 보강.
+   - `bot.py`에 `1e-12` 미만 잔여 수량 dust 정리 하한 보강 및 회귀 테스트 추가.
+2. **텔레그램 트레이딩 브리핑 알림 (`feat/telegram-briefing`, PR #1)**
+   - 표준 라이브러리(`urllib.request`) 전용 `notifier.py` 신규 작성 (`TelegramNotifier`, 진입·청산·선택적 차단 한국어 브리핑, 1R/2R/3R 익절 참고가, `--test` CLI).
+   - `futures_paper.paper_step()`에 선택 인자 `notifier=None` 연동, `.env.example` 신규 추가 및 `compose.yaml` optional 환경변수 전달.
+3. **통합 정적 웹 대시보드 및 1R 계산기 (`feat/unified-web-dashboard`, PR #2)**
+   - `web_app.py`에서 `static/`(`index.html`, `styles.css`, `app.js`) 정적 분리 서빙 및 `'unsafe-inline'` 없는 엄격 CSP 적용.
+   - `/api/dashboard`에 최상위 `summary`, 종목별 `equity_curve`, `regime`, `is_stale`/`last_candle_age_seconds`(30분 기준), `risk_summary`(3R 손실 게이지·당일 거래·연속 손실·중단 사유) 추가.
+   - `POST /api/calc-risk` 엔드포인트로 `futures_risk.build_trade_plan()` 기반 1R 포지션·증거금·1R/2R/3R 익절 참고가 계산 및 UI 연동.
+   - `futures_paper.py` 모든 이벤트에 공통 `price`·`regime` 기록, `Dockerfile`에 `static/` 복사 추가.
 
 ### 코드 검토 보완 — 2026-11-26
 
@@ -114,17 +130,15 @@ flowchart LR
 선물 모의매매는 미처리 봉 순차 복구, 일시적 통신 오류 재시도, 실제 과거 펀딩비 정산,
 수량 정밀도·최소 주문·증거금·근사 청산가 버퍼 검증을 적용합니다.
 일일 손실은 KST 세션 시작 평가금 대비 현재 평가금 변화로 계산하며, 파산 상태는 재시작해도 유지됩니다.
-SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP nonce와 오류 응답도 보강했습니다.
+SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP와 오류 응답도 보강했습니다.
 적용 범위와 근사 모델의 한계는 [코드 검토 반영 기록](REMEDIATION.md)에 정리했습니다.
 
 ### 다음 개발 단계
 
 1. 과거 펀딩비와 수수료를 포함한 백테스터 및 성과 보고서
-2. 웹 차트, 기간별 수익률, 최대 낙폭과 승률 통계
-3. 사용자 로그인과 계정별 전략·데이터 분리
-4. Binance Futures 테스트넷 주문 실행기
-5. 부분 체결, 주문 응답 유실과 재시작 상태 동기화
-6. 진입·청산·손실 한도 도달 모바일 알림
+2. 사용자 로그인과 계정별 전략·데이터 분리
+3. Binance Futures 테스트넷 주문 실행기
+4. 부분 체결, 주문 응답 유실과 재시작 상태 동기화
 
 ## 기술과 문서
 
@@ -254,13 +268,18 @@ DB의 `events` 테이블에는 모든 15분봉 판단, `trades` 테이블에는 
 
 ## 웹 대시보드
 
-웹 화면은 모의매매 SQLite DB를 읽기 전용으로 열며 주문을 실행하거나 전략 설정을 변경하지 않습니다. 로컬에서 확인하려면 DB가 있는 디렉터리를 지정하고 서버를 실행합니다.
+웹 화면(`static/index.html`, `static/styles.css`, `static/app.js`)은 모의매매 SQLite DB를 읽기 전용으로 열며 주문을 실행하거나 전략 설정을 변경하지 않습니다. 로컬에서 확인하려면 DB가 있는 디렉터리를 지정하고 서버를 실행합니다.
 
 ```sh
 PAPER_DATA_DIR=. .venv/bin/uvicorn web_app:app --host 127.0.0.1 --port 8080
 ```
 
-브라우저에서 `http://127.0.0.1:8080`을 열면 됩니다. 화면은 30초마다 갱신되며 JSON 상태는 `/api/dashboard`, 프로세스 상태는 `/health`에서 확인할 수 있습니다.
+브라우저에서 `http://127.0.0.1:8080`을 열면 됩니다. 화면은 30초마다 자동 갱신되며(선택한 종목·이벤트 필터 및 1R 계산기 입력값 유지), 다음 엔드포인트를 제공합니다.
+
+- `GET /`: 통합 대시보드 정적 화면 (종목별 진행 상황, 3R 일일 손실 게이지, 수익률·승률·MDD, 오프라인 SVG 누적 수익 곡선, 1R 포지션 계산기, 최근 거래·전략 판단 테이블)
+- `GET /api/dashboard`: 전체 요약(`summary`) 및 종목별 상태·성과·리스크 JSON
+- `POST /api/calc-risk`: `futures_risk.build_trade_plan()` 기반 실전 1R 포지션·증거금·1R/2R/3R 익절 참고가 계산
+- `GET /health`: 프로세스 및 감지된 DB 수 확인
 
 Docker Compose에서는 `dashboard` 서비스가 함께 시작되지만 호스트의 `127.0.0.1:8080`에만 연결됩니다. 비밀번호와 HTTPS 없이 인터넷에 직접 공개하지 마세요. 외부 기기에서는 SSH 터널 또는 Tailscale Serve를 사용합니다.
 

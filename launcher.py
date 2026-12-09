@@ -22,7 +22,11 @@ def is_server_running(base_url: str, timeout: float = 0.8) -> bool:
             if response.status != 200:
                 return False
             payload = json.loads(response.read().decode("utf-8", errors="replace"))
-            return isinstance(payload, dict) and payload.get("status") == "ok"
+            return (
+                isinstance(payload, dict)
+                and payload.get("status") == "ok"
+                and payload.get("service") == "coinpilot-lab"
+            )
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return False
 
@@ -70,7 +74,7 @@ def main(argv=None) -> int:
     data_dir = Path(args.data_dir).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     os.environ["PAPER_DATA_DIR"] = str(data_dir)
-    os.environ["PAPER_RUNNER_ENABLED"] = "true"
+    os.environ.setdefault("PAPER_RUNNER_ENABLED", "true")
 
     browser_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
     base_url = f"http://{browser_host}:{args.port}"

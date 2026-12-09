@@ -83,7 +83,10 @@ def test_breakeven_stop_survives_restart(tmp_path):
 
 @pytest.mark.parametrize('rate', [.001, -.001])
 def test_funding_cashflow_once_and_export(tmp_path, rate):
-    exchange, state = entered(tmp_path)
+    exchange = Exchange()
+    # Align entry close to 07:45 UTC so the next 15m candle crosses the 08:00 UTC 8h funding slot.
+    exchange.trigger = [[c[0] + 9 * 900_000, *c[1:]] for c in exchange.trigger]
+    exchange, state = entered(tmp_path, exchange)
     balance = state.data['balance']
     quantity = state.data['position']['quantity']
     stamp = advance(exchange)
@@ -99,7 +102,9 @@ def test_funding_cashflow_once_and_export(tmp_path, rate):
 
 
 def test_funding_failure_rolls_back_candle_and_cash(tmp_path, monkeypatch):
-    exchange, state = entered(tmp_path)
+    exchange = Exchange()
+    exchange.trigger = [[c[0] + 9 * 900_000, *c[1:]] for c in exchange.trigger]
+    exchange, state = entered(tmp_path, exchange)
     before = json.dumps(state.data, sort_keys=True)
     advance(exchange)
     def fail(*a, **kw):
@@ -259,7 +264,7 @@ def test_spot_dust_allows_next_buy_and_never_negative(tmp_path, monkeypatch):
 def test_spot_inconclusive_fill_keeps_pending(tmp_path, order):
     state = bot.State(tmp_path / 'spot.db', ['live'], 100)
     exchange = SpotExchange()
-    exchange.create_order = lambda *a: order
+    exchange.create_market_buy_order_with_cost = lambda *a, **kw: order
     with pytest.raises(RuntimeError, match='conclusively'):
         bot.step(exchange, state, spot_args(True))
     assert state.data['pending']
@@ -307,7 +312,7 @@ def test_gap_beyond_available_history_persists_warning(tmp_path):
     exchange, state = entered(tmp_path)
     for candle in exchange.trigger:
         candle[0] += 2000 * 900_000
-    with pytest.raises(ccxt.NetworkError, match='history'):
+    with pytest.raises(RuntimeError, match='history'):
         run(exchange, state)
     assert state.data['recovery_halt']
     assert state.db.execute("SELECT COUNT(*) FROM events WHERE event='gap_warning'").fetchone()[0] == 1

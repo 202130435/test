@@ -1,9 +1,13 @@
 "use strict";
 
+const MAX_CURVE_POINTS = 200;
+const MAX_SVG_CIRCLES = 60;
+
 const uiState = {
   selectedSymbol: "ALL",
   selectedEvent: "ALL",
   latestData: null,
+  controlToken: null,
   calcTimer: null,
   runnerBusy: false,
   runnerMessage: "",
@@ -123,9 +127,66 @@ function renderAccounts(accounts) {
     .join("");
 }
 
+function downsampleCurve(points, maxPoints = MAX_CURVE_POINTS) {
+  if (points.length <= maxPoints || maxPoints < 4) return points;
+  const interior = points.slice(1, -1);
+  const numBuckets = Math.max(1, Math.floor((maxPoints - 2) / 2));
+  const selected = [points[0]];
+
+  for (let bucket = 0; bucket < numBuckets; bucket += 1) {
+    const start = Math.floor((bucket * interior.length) / numBuckets);
+    const end = Math.floor(((bucket + 1) * interior.length) / numBuckets);
+    if (start >= end) continue;
+    let minIdx = start;
+    let maxIdx = start;
+    let minVal = Number(interior[start].equity);
+    let maxVal = Number(interior[start].equity);
+    for (let idx = start + 1; idx < end; idx += 1) {
+      const val = Number(interior[idx].equity);
+      if (val < minVal) {
+        minVal = val;
+        minIdx = idx;
+      }
+      if (val > maxVal) {
+        maxVal = val;
+        maxIdx = idx;
+      }
+    }
+    if (minIdx === maxIdx) {
+      selected.push(interior[minIdx]);
+    } else if (minIdx < maxIdx) {
+      selected.push(interior[minIdx], interior[maxIdx]);
+    } else {
+      selected.push(interior[maxIdx], interior[minIdx]);
+    }
+  }
+
+  selected.push(points[points.length - 1]);
+  return selected;
+}
+
+function selectCircleCoords(coords, maxCircles = MAX_SVG_CIRCLES) {
+  if (coords.length <= maxCircles) return coords;
+  let minIdx = 0;
+  let maxIdx = 0;
+  for (let i = 1; i < coords.length; i += 1) {
+    if (coords[i].equity < coords[minIdx].equity) minIdx = i;
+    if (coords[i].equity > coords[maxIdx].equity) maxIdx = i;
+  }
+  const indices = new Set([0, coords.length - 1, minIdx, maxIdx]);
+  const step = (coords.length - 1) / Math.max(1, maxCircles - 1);
+  for (let i = 0; i < maxCircles && indices.size < maxCircles; i += 1) {
+    indices.add(Math.min(coords.length - 1, Math.round(i * step)));
+  }
+  return Array.from(indices)
+    .sort((a, b) => a - b)
+    .slice(0, maxCircles)
+    .map((idx) => coords[idx]);
+}
+
 function buildCombinedCurve(accounts) {
   if (!accounts.length) return [];
-  if (accounts.length === 1) return accounts[0].equity_curve || [];
+  if (accounts.length === 1) return downsampleCurve(accounts[0].equity_curve || []);
   const initialTotal = accounts.reduce(
     (sum, a) => sum + Number(a.initial_capital || 0),
     0
@@ -143,7 +204,7 @@ function buildCombinedCurve(accounts) {
     equity += t.net_pnl;
     curve.push({ timestamp: t.timestamp, equity, net_pnl: t.net_pnl });
   }
-  return curve;
+  return downsampleCurve(curve);
 }
 
 function renderPerformanceAndChart(accounts) {
@@ -165,18 +226,40 @@ function renderPerformanceAndChart(accounts) {
   const totalLosses = accounts.reduce((s, a) => s + Number(a.losing_trades || 0), 0);
   const returnPct = totalInitial > 0 ? (totalNet / totalInitial) * 100 : 0;
   const winRate = totalTrades > 0 ? (totalWins / totalTrades) * 100 : 0;
-  const worstMddPct = Math.max(...accounts.map((a) => Number(a.max_drawdown_pct || 0)), 0);
-  const worstMddAmt = Math.max(...accounts.map((a) => Number(a.max_drawdown_amount || 0)), 0);
+
+  const worstAccount = accounts.reduce((best, acc) => {
+    const pctVal = Number(acc.max_drawdown_pct || 0);
+    const amtVal = Number(acc.max_drawdown_amount || 0);
+    if (!best) return acc;
+    const bestPct = Number(best.max_drawdown_pct || 0);
+    const bestAmt = Number(best.max_drawdown_amount || 0);
+    if (pctVal > bestPct || (pctVal === bestPct && amtVal > bestAmt)) return acc;
+    return best;
+  }, null);
+  const worstMddPct = Number(worstAccount?.max_drawdown_pct || 0);
+  const worstMddAmt = Number(worstAccount?.max_drawdown_amount || 0);
+  const isMultiAccount = accounts.length > 1;
+  const mddLabel = isMultiAccount ? "최대 낙폭 (독립 계좌 최악 MDD)" : "최대 낙폭 (MDD)";
+  const mddValue =
+    worstMddAmt > 0
+      ? isMultiAccount
+        ? `${esc(worstAccount.symbol)} -${pct(worstMddPct)} (-${money(worstMddAmt)})`
+        : `-${pct(worstMddPct)} (-${money(worstMddAmt)})`
+      : "0.00%";
 
   perf.innerHTML = [
     `<div class="perf-item"><span>누적 수익률</span><b class="${pnlClass(returnPct)}">${pct(returnPct)}</b></div>`,
     `<div class="perf-item"><span>승률</span><b>${totalTrades ? `${pct(winRate)} (${totalWins}승 ${totalLosses}패)` : "-"}</b></div>`,
-    `<div class="perf-item"><span>최대 낙폭 (MDD)</span><b class="${worstMddAmt > 0 ? "negative" : ""}">${worstMddAmt > 0 ? `-${pct(worstMddPct)} (-${money(worstMddAmt)})` : "0.00%"}</b></div>`,
+    `<div class="perf-item"><span>${mddLabel}</span><b class="${worstMddAmt > 0 ? "negative" : ""}">${mddValue}</b></div>`,
     `<div class="perf-item"><span>누적 수수료</span><b>${money(totalFees)} USDT</b></div>`,
   ].join("");
 
   const curve = buildCombinedCurve(accounts);
-  caption.textContent = `${uiState.selectedSymbol === "ALL" ? "전체 합산" : uiState.selectedSymbol} · ${Math.max(0, curve.length - 1)}건 청산 기준`;
+  const scopeLabel =
+    uiState.selectedSymbol === "ALL"
+      ? "전체 합산 (독립 계좌 기준)"
+      : uiState.selectedSymbol;
+  caption.textContent = `${scopeLabel} · ${totalTrades}건 청산 기준`;
 
   if (curve.length < 2) {
     chart.innerHTML = '<div class="empty">청산 거래가 1건 이상 쌓이면 누적 수익 곡선이 표시됩니다.</div>';
@@ -209,7 +292,7 @@ function renderPerformanceAndChart(accounts) {
   const fill = isUp ? "rgba(45,212,167,0.16)" : "rgba(251,113,133,0.16)";
   const baseY = coords[0].y.toFixed(1);
 
-  const circles = coords
+  const circles = selectCircleCoords(coords)
     .map((c) => `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3" fill="${stroke}"></circle>`)
     .join("");
 
@@ -233,7 +316,7 @@ function renderTables(accounts) {
 
   document.querySelector("#trades-count").textContent = `${trades.length}건`;
   document.querySelector("#trades").innerHTML = trades.length
-    ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입가</th><th>청산가</th><th>순손익</th><th>수수료</th><th>사유</th></tr></thead><tbody>${trades
+    ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입가</th><th>청산가</th><th>순손익</th><th>수수료</th><th>펀딩</th><th>사유</th></tr></thead><tbody>${trades
         .map(
           (t) => `<tr>
         <td>${when(t.closed_at)}</td>
@@ -243,6 +326,7 @@ function renderTables(accounts) {
         <td>${priceFmt(t.exit_price)}</td>
         <td class="${pnlClass(t.net_pnl)}">${money(t.net_pnl)}</td>
         <td>${money(t.fees)}</td>
+        <td class="${pnlClass(t.funding_pnl ?? 0)}">${money(t.funding_pnl ?? 0)}</td>
         <td class="reason-cell">${esc(t.reason)}</td>
       </tr>`
         )
@@ -324,6 +408,10 @@ function renderRunner(runner) {
 
 function render(data) {
   uiState.latestData = data;
+  uiState.controlToken =
+    typeof data.control_token === "string" && data.control_token
+      ? data.control_token
+      : null;
   const pill = document.querySelector("#status-pill");
   const updated = new Date(data.generated_at).toLocaleTimeString("ko-KR");
   const warnCount = Number(data.summary?.stale_or_halted_accounts || 0);
@@ -361,9 +449,16 @@ async function controlRunner(action) {
   if (uiState.latestData) renderRunner(uiState.latestData.runner);
 
   try {
+    if (!uiState.controlToken) {
+      await refresh();
+    }
+    const headers = { "Content-Type": "application/json" };
+    if (uiState.controlToken) {
+      headers["X-CoinPilot-Token"] = uiState.controlToken;
+    }
     const response = await fetch(`/api/runner/${action}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(payload),
     });
     const body = await response.json();
@@ -429,8 +524,8 @@ async function runRiskCalculator() {
       `<div class="calc-cell"><span>필요 증거금 (${esc(body.leverage)}x)</span><b>${money(body.required_margin)} USDT</b></div>`,
       `<div class="calc-cell"><span>1R 허용 손실액</span><b>${money(body.risk_budget)} USDT</b></div>`,
       `<div class="calc-cell"><span>예상 수수료 + 슬리피지</span><b>${money(Number(body.estimated_fees) + Number(body.estimated_slippage))} USDT</b></div>`,
-      `<div class="calc-cell"><span>1R 익절 참고가</span><b class="positive">${priceFmt(body.take_profit_1r)}</b></div>`,
-      `<div class="calc-cell"><span>2R / 3R 익절 참고가</span><b class="positive">${priceFmt(body.take_profit_2r)} / ${priceFmt(body.take_profit_3r)}</b></div>`,
+      `<div class="calc-cell"><span>1R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_1r)}</b></div>`,
+      `<div class="calc-cell"><span>2R / 3R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_2r)} / ${priceFmt(body.take_profit_3r)}</b></div>`,
     ].join("");
   } catch (error) {
     errorBox.textContent = `계산 요청 실패: ${error.message}`;

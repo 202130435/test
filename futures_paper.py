@@ -3,14 +3,14 @@
 import argparse
 from dataclasses import asdict, replace
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import signal
 import sqlite3
 import sys
+import threading
 import time
-from zoneinfo import ZoneInfo
 
 import ccxt
 import portalocker
@@ -24,6 +24,9 @@ from trade_checklist import ChecklistAssessment
 from state_resources import cleanup_on_error
 
 TF_MS = {'15m': 900_000, '4h': 14_400_000, '1d': 86_400_000}
+KST = timezone(timedelta(hours=9))
+FUNDING_INTERVAL_MS = 8 * 3_600_000
+FUNDING_JITTER_MS = 60_000
 
 
 class FuturesExchange(ccxt.binanceusdm):
@@ -74,7 +77,7 @@ class PaperState:
             """
             CREATE TABLE IF NOT EXISTS trades (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                opened_at INTEGER NOT NULL UNIQUE,
+                opened_at INTEGER NOT NULL,
                 closed_at INTEGER NOT NULL,
                 side TEXT NOT NULL,
                 entry_price REAL NOT NULL,
@@ -83,12 +86,29 @@ class PaperState:
                 gross_pnl REAL NOT NULL,
                 fees REAL NOT NULL,
                 net_pnl REAL NOT NULL,
-                reason TEXT NOT NULL
+                reason TEXT NOT NULL,
+                funding_pnl REAL NOT NULL DEFAULT 0,
+                UNIQUE(opened_at, closed_at)
             )
             """
         )
+        trades_sql_row = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='trades'"
+        ).fetchone()
+        if trades_sql_row and trades_sql_row[0]:
+            normalized_sql = " ".join(trades_sql_row[0].lower().split())
+            has_composite_unique = (
+                "unique(opened_at, closed_at)" in normalized_sql
+                or "unique (opened_at, closed_at)" in normalized_sql
+                or "unique(opened_at,closed_at)" in normalized_sql
+            )
+            if not has_composite_unique:
+                self._migrate_trades_table()
         if 'funding_pnl' not in {r[1] for r in self.db.execute('PRAGMA table_info(trades)')}:
             self.db.execute('ALTER TABLE trades ADD COLUMN funding_pnl REAL NOT NULL DEFAULT 0')
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trades_closed_at ON trades(closed_at DESC)"
+        )
         row = self.db.execute("SELECT data FROM state WHERE id=1").fetchone()
         self.data = (
             json.loads(row[0])
@@ -109,6 +129,57 @@ class PaperState:
                 "State belongs to another futures paper configuration; use another database"
             )
         self.save()
+
+    def _migrate_trades_table(self):
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(trades)")}
+        funding_expr = "funding_pnl" if "funding_pnl" in cols else "0.0"
+        self.db.commit()
+        old_isolation = self.db.isolation_level
+        self.db.isolation_level = None
+        try:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute(
+                """
+                CREATE TABLE trades_migrated (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    opened_at INTEGER NOT NULL,
+                    closed_at INTEGER NOT NULL,
+                    side TEXT NOT NULL,
+                    entry_price REAL NOT NULL,
+                    exit_price REAL NOT NULL,
+                    quantity REAL NOT NULL,
+                    gross_pnl REAL NOT NULL,
+                    fees REAL NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    reason TEXT NOT NULL,
+                    funding_pnl REAL NOT NULL DEFAULT 0,
+                    UNIQUE(opened_at, closed_at)
+                )
+                """
+            )
+            self.db.execute(
+                f"""
+                INSERT INTO trades_migrated (
+                    id,opened_at,closed_at,side,entry_price,exit_price,quantity,
+                    gross_pnl,fees,net_pnl,reason,funding_pnl
+                )
+                SELECT id,opened_at,closed_at,side,entry_price,exit_price,quantity,
+                       gross_pnl,fees,net_pnl,reason,{funding_expr}
+                FROM trades
+                """
+            )
+            self.db.execute("DROP TABLE trades")
+            self.db.execute("ALTER TABLE trades_migrated RENAME TO trades")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trades_closed_at ON trades(closed_at DESC)"
+            )
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+        finally:
+            self.db.isolation_level = old_isolation
 
     def save(self):
         payload = json.dumps(self.data, separators=(",", ":"))
@@ -159,7 +230,13 @@ def public_read(method, *args, **kwargs):
             time.sleep(2 ** attempt)
 
 
-def closed_candles(exchange, symbol, timeframe, limit):
+def _check_contiguous(candles, timeframe):
+    step_ms = TF_MS[timeframe]
+    if any(int(b[0]) - int(a[0]) != step_ms for a, b in zip(candles, candles[1:])):
+        raise ccxt.NetworkError(f'Non-contiguous {timeframe} candles')
+
+
+def closed_candles(exchange, symbol, timeframe, limit, *, contiguous_window=None):
     candles = public_read(exchange.fetch_ohlcv, symbol, timeframe, limit=limit)
     now = exchange.milliseconds()
     candles = [c for c in candles if int(c[0]) + TF_MS[timeframe] <= now]
@@ -167,14 +244,16 @@ def closed_candles(exchange, symbol, timeframe, limit):
         raise ValueError(f"Insufficient {timeframe} candles")
     if now - (int(candles[-1][0]) + TF_MS[timeframe]) >= TF_MS[timeframe]:
         raise ccxt.NetworkError(f'Stale {timeframe} candles; skipping cycle')
-    if any(int(b[0]) - int(a[0]) != TF_MS[timeframe] for a, b in zip(candles, candles[1:])):
-        raise ccxt.NetworkError(f'Non-contiguous {timeframe} candles')
+    if contiguous_window is None:
+        _check_contiguous(candles, timeframe)
+    elif contiguous_window > 1:
+        _check_contiguous(candles[-contiguous_window:], timeframe)
     return candles
 
 
 def candle_session_id(timestamp_ms):
     instant = datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc)
-    return instant.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    return instant.astimezone(KST).date().isoformat()
 
 
 def current_equity(data, mark_price):
@@ -211,7 +290,7 @@ def automatic_assessment(
         ) / total_volume
         tolerance = max(
             volume_zone * 0.005,
-            atr(trigger_candles, 14),
+            atr(trigger_candles[:-1], 14),
         )
         location_valid = abs(float(last[4]) - volume_zone) <= tolerance
     else:
@@ -326,46 +405,84 @@ def _process_candle(
         state.data['bankrupt'] = True
     daily_state = _daily_state(state.data, session_id, max(opening_equity, 1e-12))
     stored = state.data['position']
-    stop_crossed = stored and (float(trigger[-1][3]) <= stored['stop_price'] if stored['side'] == 'long'
-                              else float(trigger[-1][2]) >= stored['stop_price'])
-    funding_delta = settle_funding(exchange, state, args, trigger[-1], exit_at_open=bool(stop_crossed))
+    liq_price = stored.get('liquidation_price') if stored else None
+    stop_crossed = bool(
+        stored
+        and (
+            float(trigger[-1][3]) <= stored['stop_price']
+            if stored['side'] == 'long'
+            else float(trigger[-1][2]) >= stored['stop_price']
+        )
+    )
+    liq_crossed = bool(
+        stored
+        and liq_price is not None
+        and (
+            float(trigger[-1][3]) <= float(liq_price)
+            if stored['side'] == 'long'
+            else float(trigger[-1][2]) >= float(liq_price)
+        )
+    )
+    funding_delta = settle_funding(
+        exchange, state, args, trigger[-1], exit_at_open=(stop_crossed or liq_crossed)
+    )
     equity = current_equity(state.data, mark_price)
-    daily_state = replace(daily_state, marked_equity_pnl=equity - daily_state.session_start_equity,
-                          funding_pnl=daily_state.funding_pnl + funding_delta)
+    daily_state = replace(
+        daily_state,
+        marked_equity_pnl=equity - daily_state.session_start_equity,
+        funding_pnl=daily_state.funding_pnl + funding_delta,
+    )
     position = _position(state.data)
     decision = decide(daily, four_hour, trigger, position, strategy_config)
-    if position.side != 'flat':
-        liquidation = state.data['position'].get('liquidation_price')
-        touched = liquidation and (float(trigger[-1][3]) <= liquidation if position.side == 'long'
-                                   else float(trigger[-1][2]) >= liquidation)
-        if touched and decision.reasons != ('protective stop crossed',):
-            decision = replace(decision, action=Action.EXIT_LONG if position.side == 'long' else Action.EXIT_SHORT,
-                               reasons=('approximate liquidation crossed',))
+    if position.side != 'flat' and liq_crossed:
+        decision = replace(
+            decision,
+            action=Action.EXIT_LONG if position.side == 'long' else Action.EXIT_SHORT,
+            reasons=('approximate liquidation crossed',),
+        )
 
     if decision.action in {Action.EXIT_LONG, Action.EXIT_SHORT}:
         stored = state.data["position"]
         side = stored["side"]
+        candle_open = float(trigger[-1][1])
         if decision.reasons == ("protective stop crossed",):
-            candle_open = float(trigger[-1][1])
             stop = float(stored["stop_price"])
             base_exit = min(candle_open, stop) if side == "long" else max(candle_open, stop)
         elif decision.reasons == ('approximate liquidation crossed',):
-            base_exit = float(stored['liquidation_price'])
+            liq = float(stored['liquidation_price'])
+            base_exit = min(candle_open, liq) if side == "long" else max(candle_open, liq)
         else:
             base_exit = mark_price
         exit_price = paper_fill(base_exit, side, False, args.slippage)
         quantity = float(stored["quantity"])
         direction = 1 if side == "long" else -1
-        gross_pnl = (exit_price - float(stored["entry_price"])) * quantity * direction
+        entry_price = float(stored["entry_price"])
+        entry_fee = float(stored["entry_fee"])
+        trade_funding_pnl = float(stored.get('funding_pnl', 0.0))
+        gross_pnl = (exit_price - entry_price) * quantity * direction
         exit_fee = exit_price * quantity * args.fee
-        total_fees = float(stored["entry_fee"]) + exit_fee
-        state.data["balance"] += gross_pnl - exit_fee
-        daily_state = replace(daily_state, marked_equity_pnl=state.data['balance'] - daily_state.session_start_equity)
+        total_fees = entry_fee + exit_fee
+        uncapped_net_pnl = gross_pnl - total_fees + trade_funding_pnl
+        isolated_margin = entry_price * quantity / args.leverage
+        net_pnl = max(uncapped_net_pnl, -isolated_margin)
+        if net_pnl > uncapped_net_pnl:
+            # Cap single isolated position loss at its isolated margin and keep ledger exact.
+            gross_pnl = net_pnl + total_fees - trade_funding_pnl
+        balance_delta = net_pnl + entry_fee - trade_funding_pnl
+        state.data["balance"] += balance_delta
+        daily_state = replace(
+            daily_state,
+            marked_equity_pnl=state.data['balance'] - daily_state.session_start_equity,
+        )
+        session_funding_pnl = daily_state.funding_pnl
         daily_state = daily_state.record_closed_trade(
             gross_pnl=gross_pnl,
             fees=total_fees,
+            funding_pnl=trade_funding_pnl,
             config=risk_config,
         )
+        # Preserve session-only funding_pnl (already incremented by funding_delta) without double-counting.
+        daily_state = replace(daily_state, funding_pnl=session_funding_pnl)
         trade = {
             "side": side,
             "entry_price": stored["entry_price"],
@@ -373,8 +490,8 @@ def _process_candle(
             "quantity": quantity,
             "gross_pnl": gross_pnl,
             "fees": total_fees,
-            "net_pnl": gross_pnl - total_fees + stored.get('funding_pnl', 0.0),
-            'funding_pnl': stored.get('funding_pnl', 0.0),
+            "net_pnl": net_pnl,
+            'funding_pnl': trade_funding_pnl,
             "opened_at": stored["opened_at"],
             "closed_at": stamp,
             "reason": decision.reasons[0],
@@ -443,8 +560,17 @@ def _process_candle(
             entry_price = paper_fill(mark_price, side, True, args.slippage)
             try:
                 stop_price = float(exchange.price_to_precision(args.symbol, result.trade_plan.stop_price))
-                plan = build_trade_plan(side, entry_price, stop_price, equity,
-                                        args.leverage, daily_state, risk_config, decision.risk_multiplier)
+                plan = build_trade_plan(
+                    side,
+                    entry_price,
+                    stop_price,
+                    equity,
+                    args.leverage,
+                    daily_state,
+                    risk_config,
+                    decision.risk_multiplier,
+                    include_entry_slippage=False,
+                )
                 quantity = float(exchange.amount_to_precision(args.symbol, plan.quantity))
                 validate_paper_order(exchange, args.symbol, quantity, entry_price)
                 entry_fee = entry_price * quantity * args.fee
@@ -534,35 +660,59 @@ def validate_paper_order(exchange, symbol, quantity, price):
             raise ValueError(f'above exchange maximum {kind}')
 
 
+def _funding_slot(timestamp_ms):
+    slot = round(timestamp_ms / FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS
+    return slot if abs(timestamp_ms - slot) <= FUNDING_JITTER_MS else timestamp_ms
+
+
 def settle_funding(exchange, state, args, candle, exit_at_open=False):
     stored = state.data['position']
     if not stored:
         return 0.0
     # Legacy positions start at their actual entry close; retain a durable cursor.
-    after = stored.get('funding_after', stored['opened_at'] + TF_MS['15m'])
+    after = int(stored.get('funding_after', stored['opened_at'] + TF_MS['15m']))
     # Intrabar stop time is unknown; assume earliest execution and exclude later funding.
     end = int(candle[0]) if exit_at_open else int(candle[0]) + TF_MS['15m']
     if end <= after:
         return 0.0
+    next_slot = (after // FUNDING_INTERVAL_MS + 1) * FUNDING_INTERVAL_MS
+    if next_slot > end:
+        stored['funding_after'] = end
+        return 0.0
+    query_end = end + FUNDING_JITTER_MS
     total = 0.0
-    cursor = after + 1
-    while cursor <= end:
-        rates = public_read(exchange.fetch_funding_rate_history, args.symbol, since=cursor,
-                            limit=1000, params={'endTime': end})
-        rates = sorted((r for r in rates if cursor <= r['timestamp'] <= end), key=lambda r: r['timestamp'])
+    cursor = max(0, next_slot - FUNDING_JITTER_MS)
+    while cursor <= query_end:
+        rates = public_read(
+            exchange.fetch_funding_rate_history,
+            args.symbol,
+            since=cursor,
+            limit=1000,
+            params={'endTime': query_end},
+        )
+        rates = sorted(
+            (r for r in rates if cursor <= int(r['timestamp']) <= query_end),
+            key=lambda r: int(r['timestamp']),
+        )
         for item in rates:
+            ts = int(item['timestamp'])
+            slot = _funding_slot(ts)
+            if not (after < slot <= end):
+                continue
             rate = float(item['fundingRate'])
             mark = float(item.get('markPrice') or (item.get('info') or {}).get('markPrice') or candle[1])
             if not math.isfinite(rate) or not math.isfinite(mark) or mark <= 0:
                 raise ValueError('invalid funding history')
             pnl = -rate * mark * stored['quantity'] * (1 if stored['side'] == 'long' else -1)
-            inserted = state.db.execute('INSERT OR IGNORE INTO funding_payments VALUES (?,?,?,?,?)',
-                (stored['opened_at'], item['timestamp'], rate, mark, pnl)).rowcount
+            inserted = state.db.execute(
+                'INSERT OR IGNORE INTO funding_payments VALUES (?,?,?,?,?)',
+                (stored['opened_at'], ts, rate, mark, pnl),
+            ).rowcount
             if inserted:
                 total += pnl
         if len(rates) < 1000:
             break
-        cursor = rates[-1]['timestamp'] + 1
+        cursor = int(rates[-1]['timestamp']) + 1
     state.data['balance'] += total
     stored['funding_pnl'] = stored.get('funding_pnl', 0.0) + total
     stored['funding_after'] = end
@@ -571,32 +721,71 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
 
 def paper_step(exchange, state, args, strategy_config, risk_config,
                assessment_builder=automatic_assessment):
-    daily = closed_candles(exchange, args.symbol, '1d', 1000)
-    four_hour = closed_candles(exchange, args.symbol, '4h', 1000)
-    trigger = closed_candles(exchange, args.symbol, '15m', 1000)
     last = state.data['candle']
+    # Lightweight 15m probe avoids fetching 1000 candles across 3 timeframes when no new candle closed.
+    probe = closed_candles(exchange, args.symbol, '15m', 5, contiguous_window=0)
+    if int(probe[-1][0]) <= last:
+        _emit(event='already_processed', candle=probe[-1][0])
+        return
+
+    daily = closed_candles(exchange, args.symbol, '1d', 1000, contiguous_window=0)
+    four_hour = closed_candles(exchange, args.symbol, '4h', 1000, contiguous_window=0)
+    trigger = closed_candles(exchange, args.symbol, '15m', 1000, contiguous_window=0)
     pending = [i for i, c in enumerate(trigger) if c[0] > last]
     if not pending:
         _emit(event='already_processed', candle=trigger[-1][0])
         return
+
+    required = max(
+        strategy_config.trigger_slow + 1,
+        strategy_config.atr_period + 1,
+        strategy_config.swing_lookback,
+        21,
+    )
+    regime_window = strategy_config.regime_slow + 1
+
     if not last:
         pending = [len(trigger) - 1]
     elif trigger[pending[0]][0] > last + TF_MS['15m']:
         state.data['recovery_halt'] = True
-        _record_event(state, last + 1, 'gap_warning', reasons=['history window exceeded; new entries disabled'],
-                      missing_from=last + TF_MS['15m'], available_from=trigger[pending[0]][0])
+        _record_event(
+            state,
+            last + 1,
+            'gap_warning',
+            reasons=['history window exceeded; new entries disabled'],
+            missing_from=last + TF_MS['15m'],
+            available_from=trigger[pending[0]][0],
+        )
         state.save()
+        if pending[0] < required - 1:
+            if state.data.get('position') is not None:
+                raise RuntimeError(
+                    'Open position history window exceeded; manual reconciliation required'
+                )
+            pending = [i for i in pending if i >= required - 1]
+            if not pending:
+                raise RuntimeError(
+                    'Insufficient history window to recover after gap; manual intervention required'
+                )
+
+    trigger_window_start = max(0, pending[0] - (required - 1))
+    _check_contiguous(trigger[trigger_window_start:], '15m')
+
     for index in pending:
         end = int(trigger[index][0]) + TF_MS['15m']
         d = [c for c in daily if c[0] + TF_MS['1d'] <= end]
         h = [c for c in four_hour if c[0] + TF_MS['4h'] <= end]
         if not d or not h or end - (d[-1][0] + TF_MS['1d']) >= TF_MS['1d'] or end - (h[-1][0] + TF_MS['4h']) >= TF_MS['4h']:
             raise ccxt.NetworkError('Regime candles are not aligned with trigger close')
-        required = max(strategy_config.trigger_slow + 1, strategy_config.atr_period + 1,
-                       strategy_config.swing_lookback, 21)
-        if len(d) < strategy_config.regime_slow + 1 or len(h) < strategy_config.regime_slow + 1 or index + 1 < required:
+        if len(d) < regime_window or len(h) < regime_window or index + 1 < required:
+            if state.data.get('position') is not None and index + 1 < required:
+                raise RuntimeError(
+                    'Open position history insufficient for replay; manual reconciliation required'
+                )
             # Never silently skip a candle that could have stopped an open position.
             raise ccxt.NetworkError('Insufficient aligned history for replay; collect older history before resuming')
+        _check_contiguous(d[-regime_window:], '1d')
+        _check_contiguous(h[-regime_window:], '4h')
         before = copy.deepcopy(state.data)
         try:
             _process_candle(exchange, state, args, strategy_config, risk_config, assessment_builder,
@@ -624,6 +813,11 @@ def main():
     parser.add_argument("--timeout-ms", type=int, default=3_500)
     parser.add_argument("--state", default="futures-paper.sqlite3")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--watch-stdin",
+        action="store_true",
+        help="Stop gracefully when stdin closes (EOF).",
+    )
     args = parser.parse_args()
 
     numeric = (
@@ -704,6 +898,25 @@ def main():
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _request_stop)
 
+    if args.watch_stdin:
+        def _watch_stdin():
+            nonlocal stop_requested
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            try:
+                while not stop_requested:
+                    chunk = stream.read(1)
+                    if not chunk:
+                        stop_requested = True
+                        break
+            except (OSError, ValueError):
+                stop_requested = True
+
+        threading.Thread(
+            target=_watch_stdin,
+            name="futures-paper-stdin-watcher",
+            daemon=True,
+        ).start()
+
     try:
         while not stop_requested:
             try:
@@ -725,6 +938,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (RegionRestricted, ccxt.BaseError, RuntimeError, ValueError) as error:
+    except (RegionRestricted, ccxt.BaseError, RuntimeError, ValueError, OSError, sqlite3.Error) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)
+    except KeyboardInterrupt:
+        raise SystemExit(130)

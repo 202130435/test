@@ -50,7 +50,8 @@ def test_dashboard_reads_live_database_without_mutating_it(tmp_path):
     state = make_database(path)
     before = path.read_bytes()
 
-    result = read_dashboard_database(path, now_seconds=1_700_000_600)
+    # Candle opened at 1_700_000_000_000 closes at +900s (1_700_000_900).
+    result = read_dashboard_database(path, now_seconds=1_700_001_500)
 
     assert result["symbol"] == "BTC"
     assert result["closed_net_pnl"] == 9.5
@@ -62,6 +63,7 @@ def test_dashboard_reads_live_database_without_mutating_it(tmp_path):
     assert result["recent_events"][0]["reason"] == "waiting for turn"
     assert result["recent_events"][0]["payload"]["price"] == 35_000
     assert result["recent_trades"][0]["reason"] == "target"
+    assert "funding_pnl" in result["recent_trades"][0]
     assert path.read_bytes() == before
     state.db.close()
     state.lock.close()
@@ -82,7 +84,7 @@ def test_dashboard_reads_actual_paper_step_database(tmp_path):
     )
 
     account = read_dashboard_database(
-        path, now_seconds=state.data["candle"] / 1000.0 + 120
+        path, now_seconds=state.data["candle"] / 1000.0 + 900 + 120
     )
     assert account["symbol"] == "BTC"
     assert account["regime"] == "bull"
@@ -132,8 +134,9 @@ def test_dashboard_calculates_metrics_mdd_and_equity_curve(tmp_path):
     state.data["candle"] = 1_700_000_300_000
     state.save()
 
+    # Stale once >= 1800s elapsed after candle close (open + 900s).
     result = read_dashboard_database(
-        path, now_seconds=1_700_000_300 + 2_000
+        path, now_seconds=1_700_000_300 + 900 + 2_000
     )
     assert result["initial_capital"] == pytest.approx(1_000.0)
     assert result["return_pct"] == pytest.approx(10.0)
@@ -155,6 +158,182 @@ def test_dashboard_calculates_metrics_mdd_and_equity_curve(tmp_path):
     state.lock.close()
 
 
+def test_special_char_uri_path_reads_cleanly(tmp_path):
+    special_dir = tmp_path / "dir #1 %20 ?test"
+    special_dir.mkdir(parents=True)
+    db_path = special_dir / "btc #1.sqlite3"
+    state = make_database(db_path)
+    try:
+        result = read_dashboard_database(
+            db_path, now_seconds=1_700_000_000 + 900 + 60
+        )
+        assert result["symbol"] == "BTC"
+        assert result["closed_trades"] == 1
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_fifteen_minute_boundary_is_not_stale(tmp_path):
+    path = tmp_path / "btc-boundary.sqlite3"
+    state = make_database(path)
+    try:
+        # Open = 1_700_000_000s, Close = +900s, Next candle close = +1800s.
+        # At open + 1800s (15m after candle close), age since close is 900s < 1800s -> non-stale.
+        result = read_dashboard_database(path, now_seconds=1_700_000_000 + 1_800)
+        assert result["is_stale"] is False
+        assert result["last_candle_age_seconds"] == pytest.approx(900.0)
+
+        # At close + 1800s (= open + 2700s), age is 1800s -> stale.
+        stale = read_dashboard_database(path, now_seconds=1_700_000_000 + 2_700)
+        assert stale["is_stale"] is True
+        assert stale["last_candle_age_seconds"] == pytest.approx(1_800.0)
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_all_tab_summary_mdd_uses_single_worst_account_and_funding_pnl(tmp_path):
+    btc_path = tmp_path / "btc-v1.sqlite3"
+    eth_path = tmp_path / "eth-v1.sqlite3"
+
+    # BTC: 1,000 capital, -200 loss -> 20% MDD, 200 USDT MDD
+    btc = PaperState(btc_path, ["BTC/USDT:USDT", 1_000, 2, 0.005, 3], 1_000)
+    btc.record_trade(
+        {
+            "opened_at": 100,
+            "closed_at": 1_700_000_000_000,
+            "side": "long",
+            "entry_price": 50_000.0,
+            "exit_price": 49_000.0,
+            "quantity": 0.2,
+            "gross_pnl": -198.0,
+            "fees": 1.0,
+            "funding_pnl": -1.0,
+            "net_pnl": -200.0,
+            "reason": "stop",
+        }
+    )
+    btc.data["balance"] = 800.0
+    btc.data["candle"] = 1_700_000_000_000
+    btc.save()
+
+    # ETH: 10,000 capital, -500 loss -> 5% MDD, 500 USDT MDD (larger $ amount, lower %)
+    eth = PaperState(eth_path, ["ETH/USDT:USDT", 10_000, 2, 0.005, 3], 10_000)
+    eth.record_trade(
+        {
+            "opened_at": 200,
+            "closed_at": 1_700_000_000_000,
+            "side": "short",
+            "entry_price": 2_000.0,
+            "exit_price": 2_100.0,
+            "quantity": 5.0,
+            "gross_pnl": -495.0,
+            "fees": 2.5,
+            "funding_pnl": -2.5,
+            "net_pnl": -500.0,
+            "reason": "stop",
+        }
+    )
+    eth.data["balance"] = 9_500.0
+    eth.data["candle"] = 1_700_000_000_000
+    eth.save()
+
+    try:
+        dashboard = build_dashboard(tmp_path)
+        worst = dashboard["summary"]["worst_drawdown"]
+        # Must keep BTC's (20%, 200) pair intact — never mix BTC's 20% with ETH's 500!
+        assert worst["symbol"] == "BTC"
+        assert worst["max_drawdown_pct"] == pytest.approx(20.0)
+        assert worst["max_drawdown_amount"] == pytest.approx(200.0)
+
+        btc_account = next(a for a in dashboard["accounts"] if a["symbol"] == "BTC")
+        assert btc_account["recent_trades"][0]["funding_pnl"] == pytest.approx(-1.0)
+    finally:
+        btc.db.close()
+        btc.lock.close()
+        eth.db.close()
+        eth.lock.close()
+
+
+def test_risk_summary_reflects_recovery_halt_bankrupt_and_marked_equity(tmp_path):
+    path = tmp_path / "sol-v1.sqlite3"
+    state = PaperState(path, ["SOL/USDT:USDT", 1_000, 2, 0.005, 3], 1_000)
+    state.data["candle"] = 1_700_000_000_000
+    state.data["recovery_halt"] = True
+    state.data["daily"] = {
+        "session_id": "2026-01-01",
+        "session_start_equity": 1_000.0,
+        "gross_realized_pnl": -20.0,
+        "fees_paid": 1.0,
+        "funding_pnl": 0.0,
+        "marked_equity_pnl": -5.0,
+        "trade_count": 1,
+        "consecutive_losses": 1,
+        "halted": False,
+        "halt_reason": None,
+    }
+    state.save()
+    try:
+        res = read_dashboard_database(path, now_seconds=1_700_000_900 + 60)
+        risk = res["risk_summary"]
+        assert risk["halted"] is True
+        assert risk["recovery_halt"] is True
+        assert risk["daily_loss_used"] == pytest.approx(5.0)
+
+        state.data["bankrupt"] = True
+        state.save()
+        res_bankrupt = read_dashboard_database(path, now_seconds=1_700_000_900 + 60)
+        assert res_bankrupt["risk_summary"]["halted"] is True
+        assert res_bankrupt["risk_summary"]["bankrupt"] is True
+        assert res_bankrupt["risk_summary"]["halt_reason"] == "account insolvent"
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_equity_curve_downsampling_preserves_peak_and_trough(tmp_path):
+    path = tmp_path / "many-trades.sqlite3"
+    state = PaperState(path, ["BTC/USDT:USDT", 1_000, 2, 0.005, 3], 1_000)
+    equity = 1_000.0
+    max_eq = equity
+    min_eq = equity
+    for i in range(1, 501):
+        pnl = 150.0 if i == 123 else (-350.0 if i == 321 else (1.0 if i % 2 == 0 else -0.5))
+        equity += pnl
+        max_eq = max(max_eq, equity)
+        min_eq = min(min_eq, equity)
+        state.record_trade(
+            {
+                "opened_at": i * 1000,
+                "closed_at": i * 1000 + 500,
+                "side": "long",
+                "entry_price": 100.0,
+                "exit_price": 100.0 + pnl,
+                "quantity": 1.0,
+                "gross_pnl": pnl,
+                "fees": 0.0,
+                "net_pnl": pnl,
+                "reason": "test",
+            }
+        )
+    state.data["balance"] = equity
+    state.data["candle"] = 500_500
+    state.save()
+    try:
+        res = read_dashboard_database(path, now_seconds=1_000_000)
+        curve = res["equity_curve"]
+        assert len(curve) <= 200
+        equities = [p["equity"] for p in curve]
+        assert equities[0] == pytest.approx(1_000.0)
+        assert equities[-1] == pytest.approx(equity)
+        assert max(equities) == pytest.approx(max_eq)
+        assert min(equities) == pytest.approx(min_eq)
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
 def test_calc_risk_handler_long_short_and_invalid_stop():
     long_res = calculate_risk(
         RiskCalcRequest(
@@ -173,6 +352,7 @@ def test_calc_risk_handler_long_short_and_invalid_stop():
     assert long_res["risk_budget"] == pytest.approx(5.0)
     assert long_res["quantity"] > 0
     assert long_res["total_planned_loss"] <= long_res["risk_budget"] + 1e-9
+    assert long_res["take_profit_basis"] == "price_distance_excluding_costs"
     assert long_res["take_profit_1r"] == pytest.approx(51_000.0)
     assert long_res["take_profit_2r"] == pytest.approx(52_000.0)
     assert long_res["take_profit_3r"] == pytest.approx(53_000.0)
@@ -215,6 +395,49 @@ def test_calc_risk_handler_long_short_and_invalid_stop():
         )
     assert short_err.value.status_code == 400
 
+    # Leverage above 2x must be rejected.
+    with pytest.raises(HTTPException) as lev_err:
+        calculate_risk(
+            RiskCalcRequest(
+                side="long",
+                equity=1_000.0,
+                leverage=3.0,
+                entry_price=50_000.0,
+                stop_price=49_000.0,
+            )
+        )
+    assert lev_err.value.status_code == 400
+
+    # Stop too close to liquidation at 2x must fail validate_liquidation_buffer.
+    with pytest.raises(HTTPException) as liq_err:
+        calculate_risk(
+            RiskCalcRequest(
+                side="long",
+                equity=1_000.0,
+                risk_pct=50.0,
+                leverage=2.0,
+                entry_price=100.0,
+                stop_price=50.2,
+            )
+        )
+    assert liq_err.value.status_code == 400
+
+    # required_margin + entry_fee > equity must be rejected (e.g. tight stop with high fee).
+    with pytest.raises(HTTPException) as margin_err:
+        calculate_risk(
+            RiskCalcRequest(
+                side="long",
+                equity=1_000.0,
+                risk_pct=20.0,
+                leverage=2.0,
+                entry_price=100.0,
+                stop_price=99.9,
+                fee_pct=1.0,
+                slippage_pct=0.0,
+            )
+        )
+    assert margin_err.value.status_code == 400
+
 
 def test_dashboard_isolates_a_broken_database(tmp_path, caplog):
     state = make_database(tmp_path / "btc-v1.sqlite3")
@@ -240,3 +463,6 @@ def test_openapi_disabled_and_static_assets_exist():
     assert (STATIC_DIRECTORY / "index.html").is_file()
     assert (STATIC_DIRECTORY / "styles.css").is_file()
     assert (STATIC_DIRECTORY / "app.js").is_file()
+    html = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
+    assert 'max="2"' in html
+    assert "1~2x" in html

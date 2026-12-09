@@ -18,7 +18,18 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
-    echo [CoinPilot Lab] 필수 패키지를 설치합니다...
+)
+
+set "NEED_INSTALL=0"
+if not exist ".venv\.installed" set "NEED_INSTALL=1"
+if "%NEED_INSTALL%"=="0" (
+    ".venv\Scripts\python.exe" -c "import ccxt, fastapi, uvicorn, portalocker" >nul 2>nul
+    if %errorlevel% neq 0 set "NEED_INSTALL=1"
+)
+
+if "%NEED_INSTALL%"=="1" (
+    if exist ".venv\.installed" del /f /q ".venv\.installed"
+    echo [CoinPilot Lab] 필수 패키지를 설치(또는 복구)합니다...
     ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul
     ".venv\Scripts\python.exe" -m pip install -r requirements.txt
     if %errorlevel% neq 0 (
@@ -26,6 +37,13 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
+    ".venv\Scripts\python.exe" -c "import ccxt, fastapi, uvicorn, portalocker" >nul 2>nul
+    if %errorlevel% neq 0 (
+        echo [오류] 핵심 패키지 확인에 실패했습니다. .venv 폴더를 삭제한 뒤 다시 시도해 주세요.
+        pause
+        exit /b 1
+    )
+    echo ok>".venv\.installed"
 )
 
 ".venv\Scripts\python.exe" launcher.py %*

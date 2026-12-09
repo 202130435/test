@@ -99,3 +99,45 @@ def test_optional_four_part_take_profit_plan_is_directional():
         build_take_profit_plan("long", 100, 8, [99, 101], [0.5, 0.5])
     with pytest.raises(ValueError, match="total 1"):
         build_take_profit_plan("short", 100, 8, [99, 98], [0.25, 0.25])
+
+
+def test_reduced_short_allowed_when_remaining_daily_risk_covers_quarter_r():
+    config = RiskConfig(risk_fraction=0.005, daily_loss_limit_r=3.0, max_consecutive_losses=5)
+    # 1R = 5.0, daily limit = 15.0. Consume 12.5 -> remaining = 2.5 (0.5R: < 1R, >= 0.25R).
+    current = state().record_closed_trade(-12.5, config=config)
+    assert not current.halted
+    assert current.entry_block_reason(config, risk_multiplier=1.0) is not None
+    assert current.entry_block_reason(config, risk_multiplier=0.25) is None
+
+    short_plan = build_trade_plan(
+        "short", 100, 105, 987.5, 2, current, config, risk_multiplier=0.25
+    )
+    assert short_plan.risk_budget == pytest.approx(987.5 * 0.005 * 0.25)
+
+    with pytest.raises(RuntimeError):
+        build_trade_plan("long", 100, 95, 987.5, 2, current, config, risk_multiplier=1.0)
+
+
+def test_build_trade_plan_uses_stop_price_for_exit_costs_and_avoids_triple_slippage():
+    config = RiskConfig(
+        risk_fraction=0.01,
+        fee_rate_per_side=0.001,
+        slippage_rate_per_side=0.002,
+        funding_rate_buffer=0.0,
+    )
+    # Short: entry 100, stop 110 -> exit fee & slippage priced at stop_price (110).
+    plan_full = build_trade_plan(
+        "short", 100, 110, 1_000, 2, state(), config, include_entry_slippage=True
+    )
+    assert plan_full.estimated_fees == pytest.approx(plan_full.quantity * (100 + 110) * 0.001)
+    assert plan_full.estimated_slippage == pytest.approx(
+        plan_full.quantity * (100 + 110) * 0.002
+    )
+
+    # Recalculation with already-slipped entry_price skips duplicate entry slippage.
+    plan_recalc = build_trade_plan(
+        "short", 100, 110, 1_000, 2, state(), config, include_entry_slippage=False
+    )
+    assert plan_recalc.estimated_fees == pytest.approx(plan_recalc.quantity * (100 + 110) * 0.001)
+    assert plan_recalc.estimated_slippage == pytest.approx(plan_recalc.quantity * 110 * 0.002)
+    assert plan_recalc.quantity > plan_full.quantity

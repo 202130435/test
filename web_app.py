@@ -8,15 +8,22 @@ import logging
 import math
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from futures_risk import DailyRiskState, RiskConfig, build_trade_plan
+from futures_risk import (
+    DailyRiskState,
+    RiskConfig,
+    build_trade_plan,
+    validate_liquidation_buffer,
+)
 from paper_runner import PaperRunnerManager
 
 
@@ -36,13 +43,16 @@ def _default_data_directory():
 
 DATA_DIRECTORY = _default_data_directory()
 RECENT_LIMIT = 20
+CANDLE_DURATION_MS = 900_000
 STALE_THRESHOLD_SECONDS = 1800.0
+MAX_EQUITY_CURVE_POINTS = 200
 DEFAULT_RISK_FRACTION = 0.005
 DEFAULT_DAILY_LOSS_R = 3.0
 DEFAULT_MAX_DAILY_TRADES = 6
 DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
 FALSY_ENV = {"0", "false", "no", "off"}
-LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+RUNNER_CONTROL_TOKEN = secrets.token_urlsafe(32)
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +111,7 @@ class RunnerControlRequest(BaseModel):
 
 def _database_connection(path):
     connection = sqlite3.connect(
-        f"file:{Path(path).resolve()}?mode=ro",
+        Path(path).resolve().as_uri() + "?mode=ro",
         uri=True,
         timeout=5,
     )
@@ -168,6 +178,60 @@ def _event_reason(event_name, payload):
     return ""
 
 
+def _downsample_equity_curve(points, max_points=MAX_EQUITY_CURVE_POINTS):
+    """Downsample equity curve while preserving endpoints, peaks, and troughs."""
+    if len(points) <= max_points or max_points < 4:
+        return points
+
+    interior = points[1:-1]
+    num_buckets = max(1, (max_points - 2) // 2)
+    selected_indices = [0]
+
+    for bucket in range(num_buckets):
+        start = int(bucket * len(interior) / num_buckets)
+        end = int((bucket + 1) * len(interior) / num_buckets)
+        if start >= end:
+            continue
+        min_idx = start
+        max_idx = start
+        min_val = interior[start]["equity"]
+        max_val = interior[start]["equity"]
+        for idx in range(start + 1, end):
+            val = interior[idx]["equity"]
+            if val < min_val:
+                min_val = val
+                min_idx = idx
+            if val > max_val:
+                max_val = val
+                max_idx = idx
+        if min_idx == max_idx:
+            selected_indices.append(1 + min_idx)
+        elif min_idx < max_idx:
+            selected_indices.append(1 + min_idx)
+            selected_indices.append(1 + max_idx)
+        else:
+            selected_indices.append(1 + max_idx)
+            selected_indices.append(1 + min_idx)
+
+    selected_indices.append(len(points) - 1)
+
+    sampled = []
+    prev_equity = None
+    for idx in selected_indices:
+        pt = points[idx]
+        equity = float(pt["equity"])
+        net_pnl = 0.0 if prev_equity is None else equity - prev_equity
+        sampled.append(
+            {
+                "timestamp": pt["timestamp"],
+                "equity": equity,
+                "net_pnl": net_pnl,
+            }
+        )
+        prev_equity = equity
+    return sampled
+
+
 def _trade_performance(initial_capital, ordered_trades, last_candle):
     equity = float(initial_capital)
     peak = equity
@@ -222,7 +286,7 @@ def _trade_performance(initial_capital, ordered_trades, last_candle):
         "win_rate": win_rate,
         "max_drawdown_pct": max_drawdown_pct,
         "max_drawdown_amount": max_drawdown_amount,
-        "equity_curve": equity_curve,
+        "equity_curve": _downsample_equity_curve(equity_curve),
     }
 
 
@@ -240,13 +304,14 @@ def _risk_summary(state, initial_capital):
     if isinstance(daily, dict):
         session_equity = float(daily.get("session_start_equity") or initial_capital or 0.0)
         daily_loss_limit = session_equity * risk_fraction * daily_loss_r
-        gross = float(daily.get("gross_realized_pnl") or 0.0)
-        fees = float(daily.get("fees_paid") or 0.0)
-        funding = float(daily.get("funding_pnl") or 0.0)
-        realized_loss = max(0.0, -(gross - fees + funding))
         marked = daily.get("marked_equity_pnl")
-        marked_loss = max(0.0, -float(marked)) if marked is not None else 0.0
-        daily_loss_used = max(realized_loss, marked_loss)
+        if marked is not None:
+            daily_loss_used = max(0.0, -float(marked))
+        else:
+            gross = float(daily.get("gross_realized_pnl") or 0.0)
+            fees = float(daily.get("fees_paid") or 0.0)
+            funding = float(daily.get("funding_pnl") or 0.0)
+            daily_loss_used = max(0.0, -(gross - fees + funding))
         trade_count = int(daily.get("trade_count") or 0)
         consecutive_losses = int(daily.get("consecutive_losses") or 0)
         halted = bool(daily.get("halted", False))
@@ -258,6 +323,15 @@ def _risk_summary(state, initial_capital):
         consecutive_losses = 0
         halted = False
         halt_reason = None
+
+    bankrupt = bool(state.get("bankrupt", False))
+    recovery_halt = bool(state.get("recovery_halt", False))
+    if bankrupt:
+        halted = True
+        halt_reason = "account insolvent"
+    elif recovery_halt:
+        halted = True
+        halt_reason = halt_reason or "recovery_halt: history gap detected"
 
     daily_loss_pct = (
         min(100.0, (daily_loss_used / daily_loss_limit) * 100.0)
@@ -274,6 +348,8 @@ def _risk_summary(state, initial_capital):
         "max_consecutive_losses": DEFAULT_MAX_CONSECUTIVE_LOSSES,
         "halted": halted,
         "halt_reason": halt_reason,
+        "bankrupt": bankrupt,
+        "recovery_halt": recovery_halt,
     }
 
 
@@ -281,7 +357,8 @@ def _staleness(last_candle, now_seconds=None):
     if not last_candle:
         return True, None
     now = time.time() if now_seconds is None else float(now_seconds)
-    age = max(0.0, now - float(last_candle) / 1000.0)
+    close_seconds = (float(last_candle) + CANDLE_DURATION_MS) / 1000.0
+    age = max(0.0, now - close_seconds)
     return age >= STALE_THRESHOLD_SECONDS, age
 
 
@@ -329,12 +406,18 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None
                 }
             )
 
+        trade_columns = {
+            col[1] for col in database.execute("PRAGMA table_info(trades)")
+        }
+        funding_select = (
+            "funding_pnl" if "funding_pnl" in trade_columns else "0.0 AS funding_pnl"
+        )
         trades = [
             dict(item)
             for item in database.execute(
-                """
+                f"""
                 SELECT opened_at,closed_at,side,entry_price,exit_price,quantity,
-                       gross_pnl,fees,net_pnl,reason
+                       gross_pnl,fees,{funding_select},net_pnl,reason
                 FROM trades ORDER BY closed_at DESC LIMIT ?
                 """,
                 (recent_limit,),
@@ -420,6 +503,26 @@ def _build_summary(accounts):
         for a in accounts
         if a.get("is_stale") or (a.get("risk_summary") or {}).get("halted")
     )
+    worst_account = max(
+        accounts,
+        key=lambda a: (
+            float(a.get("max_drawdown_pct") or 0.0),
+            float(a.get("max_drawdown_amount") or 0.0),
+        ),
+        default=None,
+    )
+    if worst_account and float(worst_account.get("max_drawdown_amount") or 0.0) > 0:
+        worst_drawdown = {
+            "symbol": worst_account.get("symbol"),
+            "max_drawdown_pct": float(worst_account.get("max_drawdown_pct") or 0.0),
+            "max_drawdown_amount": float(worst_account.get("max_drawdown_amount") or 0.0),
+        }
+    else:
+        worst_drawdown = {
+            "symbol": None,
+            "max_drawdown_pct": 0.0,
+            "max_drawdown_amount": 0.0,
+        }
     return {
         "total_balance": total_balance,
         "total_initial_capital": total_initial_capital,
@@ -431,10 +534,16 @@ def _build_summary(accounts):
         "overall_win_rate": overall_win_rate,
         "active_positions": active_positions,
         "stale_or_halted_accounts": stale_or_halted_accounts,
+        "worst_drawdown": worst_drawdown,
     }
 
 
-def build_dashboard(data_directory=None, recent_limit=RECENT_LIMIT):
+def build_dashboard(
+    data_directory=None,
+    recent_limit=RECENT_LIMIT,
+    *,
+    include_control_token=True,
+):
     accounts = []
     errors = []
     for path in discover_databases(data_directory):
@@ -447,6 +556,11 @@ def build_dashboard(data_directory=None, recent_limit=RECENT_LIMIT):
             )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "control_token": (
+            RUNNER_CONTROL_TOKEN
+            if include_control_token and runner_manager.enabled
+            else None
+        ),
         "runner": runner_manager.status(),
         "summary": _build_summary(accounts),
         "accounts": accounts,
@@ -454,17 +568,147 @@ def build_dashboard(data_directory=None, recent_limit=RECENT_LIMIT):
     }
 
 
-def _require_local_runner_access(request: Request):
+def _parse_host_header(raw_host: str | None) -> tuple[str, int | None] | None:
+    if not raw_host:
+        return None
+    value = raw_host.strip()
+    if not value or any(ch in value for ch in ("/", "\\", "@", " ", "\t", "\r", "\n")):
+        return None
+    try:
+        parsed = urlsplit(f"//{value}")
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return hostname.lower(), port
+
+
+def _has_forwarded_headers(headers) -> bool:
+    for key in headers.keys():
+        lower = key.lower()
+        if lower == "forwarded" or lower.startswith("x-forwarded-"):
+            return True
+    return False
+
+
+def _effective_port(scheme: str, port: int | None) -> int:
+    if port is not None:
+        return port
+    return 443 if scheme == "https" else 80
+
+
+def _is_direct_loopback_request(request: Request) -> bool:
+    headers = getattr(request, "headers", None) or {}
+    if _has_forwarded_headers(headers):
+        return False
+    client_host = request.client.host if getattr(request, "client", None) else None
+    if client_host not in LOOPBACK_HOSTS:
+        return False
+    parsed_host = _parse_host_header(headers.get("host"))
+    if parsed_host is None or parsed_host[0] not in LOOPBACK_HOSTS:
+        return False
+    return True
+
+
+def _require_local_runner_access(
+    request: Request, *, require_mutation_checks: bool = True
+):
+    headers = getattr(request, "headers", None) or {}
+    if _has_forwarded_headers(headers):
+        raise HTTPException(
+            status_code=403,
+            detail="프록시 경유(Forwarded) 요청에서는 실행 제어가 차단됩니다.",
+        )
+
+    client_host = request.client.host if getattr(request, "client", None) else None
+    if client_host not in LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="모의매매 실행 제어는 로컬 접속(127.0.0.1)에서만 허용됩니다.",
+        )
+
+    parsed_host = _parse_host_header(headers.get("host"))
+    if parsed_host is None or parsed_host[0] not in LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="허용되지 않은 Host 헤더입니다.",
+        )
+    host_name, host_port = parsed_host
+
+    if not require_mutation_checks:
+        return
+
     if not runner_manager.enabled:
         raise HTTPException(
             status_code=403,
             detail="읽기 전용 모드에서는 웹 실행 제어가 비활성화되어 있습니다.",
         )
-    client_host = request.client.host if request.client else None
-    if client_host not in LOOPBACK_HOSTS:
+
+    content_type = (headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
         raise HTTPException(
             status_code=403,
-            detail="모의매매 실행 제어는 로컬 접속(127.0.0.1)에서만 허용됩니다.",
+            detail="Content-Type은 application/json이어야 합니다.",
+        )
+
+    sec_fetch_site = headers.get("sec-fetch-site")
+    origin = headers.get("origin")
+    if sec_fetch_site is not None and sec_fetch_site.strip().lower() != "same-origin":
+        raise HTTPException(
+            status_code=403,
+            detail="동일 출처(same-origin) 요청만 허용됩니다.",
+        )
+    if origin is not None:
+        try:
+            origin_parsed = urlsplit(origin.strip())
+            origin_host = origin_parsed.hostname.lower() if origin_parsed.hostname else None
+            origin_port = origin_parsed.port
+        except ValueError:
+            origin_parsed = None
+            origin_host = None
+            origin_port = None
+        req_url = getattr(request, "url", None)
+        req_scheme = (getattr(req_url, "scheme", None) or "http").lower()
+        if (
+            origin_parsed is None
+            or origin_parsed.scheme not in {"http", "https"}
+            or origin_parsed.scheme != req_scheme
+            or origin_host not in LOOPBACK_HOSTS
+            or origin_host != host_name
+            or _effective_port(origin_parsed.scheme, origin_port)
+            != _effective_port(req_scheme, host_port)
+            or origin_parsed.username is not None
+            or origin_parsed.password is not None
+            or origin_parsed.path not in {"", "/"}
+            or origin_parsed.query
+            or origin_parsed.fragment
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="허용되지 않은 Origin 헤더입니다.",
+            )
+    if origin is None and sec_fetch_site is None:
+        raise HTTPException(
+            status_code=403,
+            detail="동일 출처 검증 헤더(Origin 또는 Sec-Fetch-Site)가 필요합니다.",
+        )
+
+    provided_token = headers.get("x-coinpilot-token") or ""
+    if not provided_token or not secrets.compare_digest(
+        provided_token, RUNNER_CONTROL_TOKEN
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="유효한 제어 토큰(X-CoinPilot-Token)이 필요합니다.",
         )
 
 
@@ -493,24 +737,27 @@ def health():
     databases = discover_databases()
     return {
         "status": "ok",
+        "service": "coinpilot-lab",
         "databases": len(databases),
         "runner_running": runner_manager.status()["running"],
     }
 
 
 @app.get("/api/dashboard")
-def dashboard_api():
-    return JSONResponse(build_dashboard())
+def dashboard_api(request: Request):
+    include_token = runner_manager.enabled and _is_direct_loopback_request(request)
+    return JSONResponse(build_dashboard(include_control_token=include_token))
 
 
 @app.get("/api/runner/status")
-def runner_status_api():
+def runner_status_api(request: Request):
+    _require_local_runner_access(request, require_mutation_checks=False)
     return JSONResponse(runner_manager.status())
 
 
 @app.post("/api/runner/start")
 def runner_start_api(request: Request, payload: RunnerControlRequest | None = None):
-    _require_local_runner_access(request)
+    _require_local_runner_access(request, require_mutation_checks=True)
     symbols = payload.symbols if payload is not None else None
     try:
         return JSONResponse(runner_manager.start(symbols))
@@ -522,7 +769,7 @@ def runner_start_api(request: Request, payload: RunnerControlRequest | None = No
 
 @app.post("/api/runner/stop")
 def runner_stop_api(request: Request, payload: RunnerControlRequest | None = None):
-    _require_local_runner_access(request)
+    _require_local_runner_access(request, require_mutation_checks=True)
     symbols = payload.symbols if payload is not None else None
     try:
         return JSONResponse(runner_manager.stop(symbols))
@@ -556,9 +803,9 @@ def calculate_risk(payload: RiskCalcRequest):
         raise HTTPException(
             status_code=400, detail="1R 리스크 비율(%)은 0보다 크고 100보다 작아야 합니다."
         )
-    if not 1 <= payload.leverage <= 5:
+    if not 1 <= payload.leverage <= 2:
         raise HTTPException(
-            status_code=400, detail="레버리지는 1배에서 5배 사이로 입력해 주세요."
+            status_code=400, detail="레버리지는 1배에서 2배 사이로 입력해 주세요."
         )
     if not 0 <= payload.fee_pct < 100 or not 0 <= payload.slippage_pct < 100:
         raise HTTPException(
@@ -590,6 +837,18 @@ def calculate_risk(payload: RiskCalcRequest):
             daily_state=daily_state,
             config=config,
         )
+        entry_fee = plan.entry_price * plan.quantity * (payload.fee_pct / 100.0)
+        if plan.required_margin + entry_fee > payload.equity:
+            raise ValueError("필요 증거금과 진입 수수료 합계가 자본금을 초과합니다.")
+        liquidation = (
+            plan.entry_price * (1 - 1 / plan.leverage) / 0.995
+            if side == "long"
+            else plan.entry_price * (1 + 1 / plan.leverage) / 1.005
+        )
+        if not validate_liquidation_buffer(
+            side, plan.entry_price, plan.stop_price, liquidation
+        ):
+            raise ValueError("손절가가 근사 청산가 버퍼 기준을 충족하지 못합니다.")
     except (ValueError, RuntimeError) as error:
         raise HTTPException(
             status_code=400, detail=f"리스크 계산을 완료할 수 없습니다: {error}"
@@ -608,12 +867,15 @@ def calculate_risk(payload: RiskCalcRequest):
         "notional": plan.notional,
         "leverage": plan.leverage,
         "required_margin": plan.required_margin,
+        "entry_fee": entry_fee,
+        "approximate_liquidation_price": liquidation,
         "risk_budget": plan.risk_budget,
         "price_loss": plan.price_loss,
         "estimated_fees": plan.estimated_fees,
         "estimated_slippage": plan.estimated_slippage,
         "funding_buffer": plan.funding_buffer,
         "total_planned_loss": plan.total_planned_loss,
+        "take_profit_basis": "price_distance_excluding_costs",
         "take_profit_1r": payload.entry_price + direction * distance,
         "take_profit_2r": payload.entry_price + direction * distance * 2.0,
         "take_profit_3r": payload.entry_price + direction * distance * 3.0,

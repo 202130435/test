@@ -111,9 +111,9 @@ flowchart LR
 - 실행 중 DB 백업과 CSV·JSON 내보내기
 - 모바일 대응 통합 정적 웹 대시보드(`static/`), 성과 지표(수익률·승률·MDD·SVG 수익 곡선), 3R 일일 손실 게이지, 실전 1R 포지션 계산기(`POST /api/calc-risk`)
 - 원클릭 런처(`start.bat`, `start.command`, `launcher.py`) 및 웹 화면 내 `[▶ 시작 / ■ 중지]` 모의매매 제어
-- 자동 테스트 90개 (현재 브랜치 기준)
+- 자동 테스트 111개 (현재 브랜치 기준)
 
-### 최근 작업 기록 — 2026-12-06 ~ 12-08
+### 최근 작업 기록 — 2026-12-06 ~ 12-09
 
 1. **Phase 1 검토 보완 (`fix/phase1-review`)**
    - `web_app.py`에 `trades` 기반 수익률(`return_pct`), 승률(`win_rate`), 최대 낙폭(`max_drawdown_pct`, `max_drawdown_amount`) 계산 및 이벤트 가격·`entry` 사유 폴백 보강.
@@ -122,11 +122,17 @@ flowchart LR
    - 표준 라이브러리(`urllib.request`) 전용 `notifier.py` 신규 작성 (`TelegramNotifier`, 진입·청산·선택적 차단 한국어 브리핑, 1R/2R/3R 익절 참고가, `--test` CLI).
    - `futures_paper.paper_step()`에 선택 인자 `notifier=None` 연동, `.env.example` 신규 추가 및 `compose.yaml` optional 환경변수 전달.
 3. **통합 정적 웹 대시보드·1R 계산기·원클릭 런처 (`feat/unified-web-dashboard`, PR #2)**
-   - `web_app.py`에서 `static/`(`index.html`, `styles.css`, `app.js`) 정적 분리 서빙 및 `'unsafe-inline'` 없는 엄격 CSP 적용.
-   - `/api/dashboard`에 최상위 `summary`, 종목별 `equity_curve`, `regime`, `is_stale`/`last_candle_age_seconds`(30분 기준), `risk_summary`(3R 손실 게이지·당일 거래·연속 손실·중단 사유) 추가.
-   - `POST /api/calc-risk` 엔드포인트로 `futures_risk.build_trade_plan()` 기반 1R 포지션·증거금·1R/2R/3R 익절 참고가 계산 및 UI 연동.
-   - `start.bat`(Windows) / `start.command`(macOS·Linux) 더블클릭 → `launcher.py` 브라우저 자동 팝업 → 웹 상단 `[▶ 시작 / ■ 중지]` 버튼(`paper_runner.py`, `/api/runner/*`)으로 터미널 명령어 없이 BTC·ETH·SOL 모의매매 원클릭 제어 구현.
-   - `futures_paper.py` 모든 이벤트에 공통 `price`·`regime` 기록 및 `SIGTERM` 안전 종료 추가, `Dockerfile`에 `static/` 복사 추가.
+   - `web_app.py`에서 `static/`(`index.html`, `styles.css`, `app.js`) 정적 분리 서빙 및 정적 `'self'` 엄격 CSP(`'unsafe-inline'` 금지) 적용.
+   - `/api/dashboard`에 최상위 `summary`, 종목별 `equity_curve`, `regime`, `is_stale`/`last_candle_age_seconds`(봉 마감 시각 기준 30분), `risk_summary`(3R 손실 게이지·당일 거래·연속 손실·중단 사유) 추가.
+   - `POST /api/calc-risk` 엔드포인트로 `futures_risk.build_trade_plan()` 기반 1R 포지션·증거금(1~2x)·1R/2R/3R 익절 참고가 계산 및 UI 연동.
+   - `start.bat`(Windows) / `start.command`(macOS·Linux) 더블클릭 → `launcher.py` 브라우저 자동 팝업 → 웹 상단 `[▶ 시작 / ■ 중지]` 버튼(`paper_runner.py`, `/api/runner/*`, CSRF 토큰·Host/Origin/Forwarded 검증)으로 터미널 명령어 없이 BTC·ETH·SOL 모의매매 원클릭 제어 구현.
+   - `futures_paper.py` 모든 이벤트에 공통 `price`·`regime` 기록 및 `SIGTERM`/`--watch-stdin` 안전 종료, `Dockerfile`에 `static/` 복사 추가.
+4. **코드 결함 1~5단계 일괄 수정 및 회귀 테스트 보강 (`feat/unified-web-dashboard`, 2026-12-09)**
+   - **1단계 (Windows 호환 · 웹 보안 · 프로세스 제어)**: `start.bat`/`start.command` 핵심 패키지 import·`.venv/.installed` 자동 복구, `web_app.py` SQLite 읽기 전용 URI(`as_uri()`) 적용, `/api/runner/*` Host(`urlsplit` 포트·IPv6)·`Forwarded`/`X-Forwarded-*` 차단·`testclient` 분리·난수 CSRF(`X-CoinPilot-Token`)·동일 출처(`Origin`/`Sec-Fetch-Site`)·`application/json` 강제, `paper_runner.py` 락 분리(`_lifecycle_lock`/`_state_lock`)·화이트리스트 자식 `env`·`--watch-stdin` EOF 종료·Windows Job Object 바인딩, `launcher.py` `setdefault` 및 `/health` `service: "coinpilot-lab"` 식별자 검증.
+   - **2단계 (선물 모의매매 · 리스크 · 스키마)**: `futures_paper.py` 고정 UTC+9(`KST`) 전환·15m 경량 선조회(`limit=5`)·필요 창 단위 연속성 검사·1,000봉 초과 갭 처리(보유 포지션 `RuntimeError` 중단·무포지션 안전 복구), 청산 우선 판정 및 단일 포지션 격리 증거금 손실 캡(`balance` 변화량 == `trades.net_pnl`), `settle_funding()` 8시간 경계 조건부 조회·`endTime +60_000` 버퍼·±60초 슬롯 판정 및 `record_closed_trade(..., funding_pnl=...)` 연동, `futures_risk.py` `entry_block_reason(config, risk_multiplier)` 축소 숏 허용·`stop_price` 기준 청산 비용·중복 진입 슬리피지 방지(`include_entry_slippage=False`), `automatic_assessment()` 직전 봉(`[:-1]`) ATR 적용, `trades` `UNIQUE(opened_at, closed_at)`·`idx_trades_closed_at` 및 기존 DB 트랜잭션 자동 마이그레이션.
+   - **3단계 (대시보드 · 백업 · 계산기)**: ALL 탭 MDD를 동일 최악 계좌 `(종목명, %, 금액)` 쌍(독립 계좌 기준)으로 정합화, `equity_curve` 고점·저점 보존 다운샘플링 및 SVG `<circle>` 상한 적용, `_risk_summary()` `recovery_halt`/`bankrupt` 반영 및 `marked_equity_pnl` 단일 기준 통일, `POST /api/calc-risk` 증거금+진입수수료·`validate_liquidation_buffer()`·레버리지 `1~2x` 상한(`static/index.html` 동기화) 및 TP 비용 제외 기준 명시, `recent_trades`/`trades.csv` `funding_pnl` 포함, `paper_data.py` `backup-all --keep-days`(기본 30, 타임스탬프+`manifest.json` 안전 삭제)·`clear-recovery-halt`·봉 마감 시각(`+900_000`) 기준 stale 계산, `compose.yaml` `init-data` `chown -R` 복구.
+   - **4단계 (현물 봇 `bot.py` 결함 수정)**: `createMarketBuyOrderRequiresPrice: False` 제거 및 시장가 매수 `create_market_buy_order_with_cost()` 적용, 봉 마감 시각 검증, SQLite WAL+`busy_timeout`, `SIGTERM` 핸들러 및 자원 정리, 제3통화(BNB 등) 수수료 추적, 현금 음수 방지 추가.
+   - **5단계 (회귀 테스트 및 문서 동기화)**: 1~4단계 전 항목 오프라인 회귀 테스트 추가(총 **111개 통과**, 실제 API/주문 0건) 및 `README.md`·`REMEDIATION.md`·`CoinPilot-Lab-Gemini-Review.txt` 동기화.
 
 ### 코드 검토 보완 — 2026-11-26
 
@@ -291,7 +297,9 @@ DB의 `events` 테이블에는 모든 15분봉 판단, `trades` 테이블에는 
 ```powershell
 .\.venv\Scripts\python.exe paper_data.py status --state futures-paper.sqlite3
 .\.venv\Scripts\python.exe paper_data.py backup --state futures-paper.sqlite3 --output backup.sqlite3
+.\.venv\Scripts\python.exe paper_data.py backup-all --data-dir data --output-dir backups --keep-days 30
 .\.venv\Scripts\python.exe paper_data.py export --state futures-paper.sqlite3 --output-dir exports\btc-v1
+.\.venv\Scripts\python.exe paper_data.py clear-recovery-halt --state futures-paper.sqlite3
 ```
 
 자동 체크리스트는 상대 거래량, 최근 20봉 VWAP 근접과 공개 OI 값 수신을 확인합니다. 신호·시간축·구조 플래그 일부는 전략 판정의 대리값이며 RSI 다이버전스·트랩·OI 증감률을 실제 검증하는 것은 아닙니다. 실제 과거 펀딩비를 가상 잔고에 정산하며, 거래소가 정산 기준 가격을 주지 않으면 해당 15분봉 시가로 근사합니다. 과거 수익률이나 실거래 수익을 보장하지 않습니다.

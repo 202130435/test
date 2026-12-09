@@ -71,7 +71,7 @@
       <section class="section">
         <div class="section-head">
           <h2>실전 1R 포지션 계산기</h2>
-          <span class="section-note">futures_risk 기준 (자동 주문 없음)</span>
+          <span class="section-note">futures_risk 기준 · TP 참고가는 비용 제외 가격 거리 기준 (자동 주문 없음)</span>
         </div>
         <form id="risk-form" class="calc-form" novalidate>
           <div class="form-row">
@@ -93,8 +93,8 @@
               <input id="calc-risk-pct" name="risk_pct" type="number" step="0.05" min="0.05" max="10" value="0.5" required>
             </label>
             <label>
-              <span>레버리지 (1~5x)</span>
-              <input id="calc-leverage" name="leverage" type="number" step="0.5" min="1" max="5" value="2" required>
+              <span>레버리지 (1~2x)</span>
+              <input id="calc-leverage" name="leverage" type="number" step="0.5" min="1" max="2" value="2" required>
             </label>
           </div>
           <div class="form-row">

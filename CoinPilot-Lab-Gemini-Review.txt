@@ -1,5 +1,5 @@
 COINPILOT LAB - GEMINI CODE REVIEW BUNDLE
-SOURCE COMMIT: d3462f736489d8db7518140c955e158ba4de12d9
+SOURCE COMMIT: e06dec51ebeeb7e000719f6bf72bbc8bd1d4fd77
 SOURCE BRANCH: feat/unified-web-dashboard (committed tracked files only, no secrets)
 TOTAL FILES: 44
 
@@ -9,7 +9,7 @@ Separate implemented behavior from planned behavior.
 Do not request API keys, secrets, account credentials, or real funds.
 Report findings with severity, file, location, evidence, impact, and a concrete fix.
 Focus on look-ahead bias, fees/slippage/funding, PnL, risk limits, SQLite concurrency,
-restart safety, duplicate orders, partial fills, subprocess runner safety, web security (CSP/XSS/loopback guards),
+restart safety, duplicate orders, partial fills, subprocess runner safety, web security (CSP/XSS/loopback/CSRF guards),
 Docker persistence, and missing tests.
 First list every file you successfully reviewed.
 
@@ -130,9 +130,9 @@ flowchart LR
 - 실행 중 DB 백업과 CSV·JSON 내보내기
 - 모바일 대응 통합 정적 웹 대시보드(`static/`), 성과 지표(수익률·승률·MDD·SVG 수익 곡선), 3R 일일 손실 게이지, 실전 1R 포지션 계산기(`POST /api/calc-risk`)
 - 원클릭 런처(`start.bat`, `start.command`, `launcher.py`) 및 웹 화면 내 `[▶ 시작 / ■ 중지]` 모의매매 제어
-- 자동 테스트 90개 (현재 브랜치 기준)
+- 자동 테스트 111개 (현재 브랜치 기준)
 
-### 최근 작업 기록 — 2026-12-06 ~ 12-08
+### 최근 작업 기록 — 2026-12-06 ~ 12-09
 
 1. **Phase 1 검토 보완 (`fix/phase1-review`)**
    - `web_app.py`에 `trades` 기반 수익률(`return_pct`), 승률(`win_rate`), 최대 낙폭(`max_drawdown_pct`, `max_drawdown_amount`) 계산 및 이벤트 가격·`entry` 사유 폴백 보강.
@@ -141,11 +141,17 @@ flowchart LR
    - 표준 라이브러리(`urllib.request`) 전용 `notifier.py` 신규 작성 (`TelegramNotifier`, 진입·청산·선택적 차단 한국어 브리핑, 1R/2R/3R 익절 참고가, `--test` CLI).
    - `futures_paper.paper_step()`에 선택 인자 `notifier=None` 연동, `.env.example` 신규 추가 및 `compose.yaml` optional 환경변수 전달.
 3. **통합 정적 웹 대시보드·1R 계산기·원클릭 런처 (`feat/unified-web-dashboard`, PR #2)**
-   - `web_app.py`에서 `static/`(`index.html`, `styles.css`, `app.js`) 정적 분리 서빙 및 `'unsafe-inline'` 없는 엄격 CSP 적용.
-   - `/api/dashboard`에 최상위 `summary`, 종목별 `equity_curve`, `regime`, `is_stale`/`last_candle_age_seconds`(30분 기준), `risk_summary`(3R 손실 게이지·당일 거래·연속 손실·중단 사유) 추가.
-   - `POST /api/calc-risk` 엔드포인트로 `futures_risk.build_trade_plan()` 기반 1R 포지션·증거금·1R/2R/3R 익절 참고가 계산 및 UI 연동.
-   - `start.bat`(Windows) / `start.command`(macOS·Linux) 더블클릭 → `launcher.py` 브라우저 자동 팝업 → 웹 상단 `[▶ 시작 / ■ 중지]` 버튼(`paper_runner.py`, `/api/runner/*`)으로 터미널 명령어 없이 BTC·ETH·SOL 모의매매 원클릭 제어 구현.
-   - `futures_paper.py` 모든 이벤트에 공통 `price`·`regime` 기록 및 `SIGTERM` 안전 종료 추가, `Dockerfile`에 `static/` 복사 추가.
+   - `web_app.py`에서 `static/`(`index.html`, `styles.css`, `app.js`) 정적 분리 서빙 및 정적 `'self'` 엄격 CSP(`'unsafe-inline'` 금지) 적용.
+   - `/api/dashboard`에 최상위 `summary`, 종목별 `equity_curve`, `regime`, `is_stale`/`last_candle_age_seconds`(봉 마감 시각 기준 30분), `risk_summary`(3R 손실 게이지·당일 거래·연속 손실·중단 사유) 추가.
+   - `POST /api/calc-risk` 엔드포인트로 `futures_risk.build_trade_plan()` 기반 1R 포지션·증거금(1~2x)·1R/2R/3R 익절 참고가 계산 및 UI 연동.
+   - `start.bat`(Windows) / `start.command`(macOS·Linux) 더블클릭 → `launcher.py` 브라우저 자동 팝업 → 웹 상단 `[▶ 시작 / ■ 중지]` 버튼(`paper_runner.py`, `/api/runner/*`, CSRF 토큰·Host/Origin/Forwarded 검증)으로 터미널 명령어 없이 BTC·ETH·SOL 모의매매 원클릭 제어 구현.
+   - `futures_paper.py` 모든 이벤트에 공통 `price`·`regime` 기록 및 `SIGTERM`/`--watch-stdin` 안전 종료, `Dockerfile`에 `static/` 복사 추가.
+4. **코드 결함 1~5단계 일괄 수정 및 회귀 테스트 보강 (`feat/unified-web-dashboard`, 2026-12-09)**
+   - **1단계 (Windows 호환 · 웹 보안 · 프로세스 제어)**: `start.bat`/`start.command` 핵심 패키지 import·`.venv/.installed` 자동 복구, `web_app.py` SQLite 읽기 전용 URI(`as_uri()`) 적용, `/api/runner/*` Host(`urlsplit` 포트·IPv6)·`Forwarded`/`X-Forwarded-*` 차단·`testclient` 분리·난수 CSRF(`X-CoinPilot-Token`)·동일 출처(`Origin`/`Sec-Fetch-Site`)·`application/json` 강제, `paper_runner.py` 락 분리(`_lifecycle_lock`/`_state_lock`)·화이트리스트 자식 `env`·`--watch-stdin` EOF 종료·Windows Job Object 바인딩, `launcher.py` `setdefault` 및 `/health` `service: "coinpilot-lab"` 식별자 검증.
+   - **2단계 (선물 모의매매 · 리스크 · 스키마)**: `futures_paper.py` 고정 UTC+9(`KST`) 전환·15m 경량 선조회(`limit=5`)·필요 창 단위 연속성 검사·1,000봉 초과 갭 처리(보유 포지션 `RuntimeError` 중단·무포지션 안전 복구), 청산 우선 판정 및 단일 포지션 격리 증거금 손실 캡(`balance` 변화량 == `trades.net_pnl`), `settle_funding()` 8시간 경계 조건부 조회·`endTime +60_000` 버퍼·±60초 슬롯 판정 및 `record_closed_trade(..., funding_pnl=...)` 연동, `futures_risk.py` `entry_block_reason(config, risk_multiplier)` 축소 숏 허용·`stop_price` 기준 청산 비용·중복 진입 슬리피지 방지(`include_entry_slippage=False`), `automatic_assessment()` 직전 봉(`[:-1]`) ATR 적용, `trades` `UNIQUE(opened_at, closed_at)`·`idx_trades_closed_at` 및 기존 DB 트랜잭션 자동 마이그레이션.
+   - **3단계 (대시보드 · 백업 · 계산기)**: ALL 탭 MDD를 동일 최악 계좌 `(종목명, %, 금액)` 쌍(독립 계좌 기준)으로 정합화, `equity_curve` 고점·저점 보존 다운샘플링 및 SVG `<circle>` 상한 적용, `_risk_summary()` `recovery_halt`/`bankrupt` 반영 및 `marked_equity_pnl` 단일 기준 통일, `POST /api/calc-risk` 증거금+진입수수료·`validate_liquidation_buffer()`·레버리지 `1~2x` 상한(`static/index.html` 동기화) 및 TP 비용 제외 기준 명시, `recent_trades`/`trades.csv` `funding_pnl` 포함, `paper_data.py` `backup-all --keep-days`(기본 30, 타임스탬프+`manifest.json` 안전 삭제)·`clear-recovery-halt`·봉 마감 시각(`+900_000`) 기준 stale 계산, `compose.yaml` `init-data` `chown -R` 복구.
+   - **4단계 (현물 봇 `bot.py` 결함 수정)**: `createMarketBuyOrderRequiresPrice: False` 제거 및 시장가 매수 `create_market_buy_order_with_cost()` 적용, 봉 마감 시각 검증, SQLite WAL+`busy_timeout`, `SIGTERM` 핸들러 및 자원 정리, 제3통화(BNB 등) 수수료 추적, 현금 음수 방지 추가.
+   - **5단계 (회귀 테스트 및 문서 동기화)**: 1~4단계 전 항목 오프라인 회귀 테스트 추가(총 **111개 통과**, 실제 API/주문 0건) 및 `README.md`·`REMEDIATION.md`·`CoinPilot-Lab-Gemini-Review.txt` 동기화.
 
 ### 코드 검토 보완 — 2026-11-26
 
@@ -310,7 +316,9 @@ DB의 `events` 테이블에는 모든 15분봉 판단, `trades` 테이블에는 
 ```powershell
 .\.venv\Scripts\python.exe paper_data.py status --state futures-paper.sqlite3
 .\.venv\Scripts\python.exe paper_data.py backup --state futures-paper.sqlite3 --output backup.sqlite3
+.\.venv\Scripts\python.exe paper_data.py backup-all --data-dir data --output-dir backups --keep-days 30
 .\.venv\Scripts\python.exe paper_data.py export --state futures-paper.sqlite3 --output-dir exports\btc-v1
+.\.venv\Scripts\python.exe paper_data.py clear-recovery-halt --state futures-paper.sqlite3
 ```
 
 자동 체크리스트는 상대 거래량, 최근 20봉 VWAP 근접과 공개 OI 값 수신을 확인합니다. 신호·시간축·구조 플래그 일부는 전략 판정의 대리값이며 RSI 다이버전스·트랩·OI 증감률을 실제 검증하는 것은 아닙니다. 실제 과거 펀딩비를 가상 잔고에 정산하며, 거래소가 정산 기준 가격을 주지 않으면 해당 15분봉 시가로 근사합니다. 과거 수익률이나 실거래 수익을 보장하지 않습니다.
@@ -817,31 +825,31 @@ FILE: REMEDIATION.md
 | 09 | KST 세션 시작 평가금 대비 MTM 손실 추적 | 날짜 변경·수수료 이중 차감 방지 테스트 |
 | 10 | 공개 읽기 일시 장애에 최대 3회 시도, 루프 주기 스킵, 오래되거나 불연속인 봉 거부 | 451/403/418/429 즉시 중단 유지 |
 | 11 | 백업 폴더 소유권 초기화, 30분 stale 검사, systemd oneshot | Compose 설정 검증 |
-| 12 | OpenAPI 비활성화, 요청별 CSP nonce, 오류 상세는 서버 로그에 기록 | HTTP 보안 헤더·손상 DB 테스트 |
+| 12 | OpenAPI 비활성화, 정적 `'self'` 엄격 CSP(`'unsafe-inline'` 금지), 오류 상세는 서버 로그에 기록 | HTTP 보안 헤더·손상 DB 테스트 |
 | 13 | 엄격 SMA 교차, 심볼 포함 주문 ID, 생성자 실패 시 자원 반환, 개발 의존성 분리 | 운영 이미지 VOLUME 제거 |
 
 ## 모의 체결·정산 가정
 
 - 공개 OHLCV로 모의 체결한다. 손절은 봉 내 고저가 통과 여부로 판단하며 갭은 더 불리한 시가를 적용한다.
 - 유지증거금률 0.5%를 가정해 격리 마진 청산가를 근사한다. 거래소 단계별 증거금, 마크가격 경로,
-  청산 수수료·보험기금 처리는 재현하지 않는다. 보호 손절과 청산가를 같은 봉에서 통과하면 보호 손절을 먼저 처리한다.
+  청산 수수료·보험기금 처리는 재현하지 않는다. 보호 손절과 청산가를 같은 봉에서 통과하면 청산을 먼저 처리하고 단일 포지션 손실을 격리 증거금 한도로 제한한다.
 - 실제 펀딩비 이력의 시간·비율을 사용한다. 정산 기준 가격이 없으면 해당 봉 시가를 사용한다.
   청산 시 순손익에 누적 펀딩을 포함하고 `funding_payments` 및 `funding.csv`로 상세 내역을 보존한다.
-- 봉 종료 시 진입한 포지션은 그 시각의 펀딩 대상에서 제외한다. 봉 내 손절은 최초 시점에 체결된 것으로
+- 봉 종료 시 진입한 포지션은 그 시각의 펀딩 대상에서 제외한다(8시간 슬롯 ±60초 기준). 봉 내 손절은 최초 시점에 체결된 것으로
   가정해 그 봉의 이후 펀딩을 제외한다. 실제 체결 시각이 없는 모의 모델의 한계다.
 - 펀딩 조회 실패 시 해당 봉의 DB와 메모리 변경을 되돌려 다음 주기에 재처리한다. 이미 저장한 정산은
   포지션 진입 봉·펀딩 시각 복합 키와 커서로 중복을 막는다.
 - 재시작 후 과거 봉에서는 보유 포지션만 관리한다. 현재 OI를 과거 진입에 사용하지 않기 위해
   과거 신규 진입은 차단하고 최신 봉에서만 허용한다. 따라서 이 기능은 전체 백테스터가 아니다.
 - 15분봉 최대 1,000개 이력으로 복구하며 전략 계산에 필요한 선행 봉도 있어야 한다.
-  이력을 벗어나면 신규 진입을 막고 경고를 저장한다. 선행 봉이 부족하면 진행을 중단한다.
+  이력을 벗어나면 신규 진입을 막고 경고를 저장한다. 보유 포지션 이력이 유실되면 치명 오류로 중단하고, 무포지션이면 안전 인덱스부터 복구(`recovery_halt` 유지)한다.
   장기 장애 후에는 누락 이력과 포지션을 검토해야 하며, DB를 지워 경고를 우회하면 안 된다.
 - 파산 계좌는 `bankrupt` 상태가 유지돼 다음 세션과 재시작에서도 진입하지 않는다.
 - 이미 종료된 기존 거래의 수익률과 미정산 펀딩은 소급 재작성하지 않는다. 코드 변경 전후 결과는 분리해 비교한다.
 
 ## 검증과 남은 작업
 
-자동 테스트 80개 통과. 실제 매매 주문은 실행하지 않았다.
+자동 테스트 111개 통과. 실제 매매 주문은 실행하지 않았다.
 회귀 테스트는 가짜 거래소를 사용해 손절·펀딩·장애를 재현하므로 Binance 실환경 호환성이나 수익성을 검증한 결과는 아니다.
 Compose 설정을 검사했으며 VPS의 실제 systemd 타이머 동작은 배포 후 확인해야 한다.
 Docker 이미지 빌드는 이 클라우드의 빌드 컨테이너에서 패키지 저장소 연결이
@@ -859,18 +867,19 @@ FILE: bot.py
 import argparse
 import hashlib
 import json
+import math
 import os
+import signal
 import sqlite3
 import time
 import portalocker
-import math
 
 import ccxt
 from connectivity import SpotExchange, RegionRestricted, public_read
 from state_resources import cleanup_on_error
 
 
-def signal(candles, fast, slow):
+def signal_from_candles(candles, fast, slow):
     if len(candles) < slow + 1:
         return None
     closes = [float(c[4]) for c in candles]
@@ -879,6 +888,34 @@ def signal(candles, fast, slow):
         return sum(values[-fast:]) / fast - sum(values[-slow:]) / slow
     previous, current = difference(-1), difference(0)
     return 'buy' if previous <= 0 < current else 'sell' if previous >= 0 > current else None
+
+
+# Keep public name `signal` for backwards compatibility with callers/tests.
+_sig_module = signal
+signal = signal_from_candles
+
+
+def _timeframe_ms(exchange, timeframe):
+    parser = getattr(exchange, 'parse_timeframe', None)
+    if callable(parser):
+        seconds = parser(timeframe)
+    else:
+        seconds = ccxt.Exchange.parse_timeframe(timeframe)
+    return int(seconds * 1000)
+
+
+def closed_candles(exchange, symbol, timeframe, limit):
+    candles = public_read(exchange, exchange.fetch_ohlcv, symbol, timeframe, limit=limit)
+    tf_ms = _timeframe_ms(exchange, timeframe)
+    now_ms = exchange.milliseconds() if hasattr(exchange, 'milliseconds') else int(time.time() * 1000)
+    closed = [c for c in candles if int(c[0]) + tf_ms <= now_ms]
+    if not closed:
+        raise ValueError('Insufficient closed candles')
+    if now_ms - (int(closed[-1][0]) + tf_ms) >= tf_ms:
+        raise ccxt.NetworkError(f'Stale {timeframe} candles; skipping cycle')
+    if any(int(b[0]) - int(a[0]) != tf_ms for a, b in zip(closed, closed[1:])):
+        raise ccxt.NetworkError(f'Non-contiguous {timeframe} candles')
+    return closed
 
 
 def tradable_position(exchange, symbol, quantity, price):
@@ -896,6 +933,8 @@ def collect_dust(exchange, data, symbol, price):
 
 
 def order_amount(exchange, symbol, budget, price):
+    if not math.isfinite(budget) or budget <= 0 or not math.isfinite(price) or price <= 0:
+        raise ValueError('Invalid order budget or price')
     market = exchange.market(symbol)
     amount = float(exchange.amount_to_precision(symbol, budget / price))
     limits = market.get('limits', {})
@@ -920,73 +959,126 @@ class State:
             self.lock.close()
             raise RuntimeError('Another bot uses this state database')
         self.db = sqlite3.connect(path)
+        self.db.execute('PRAGMA busy_timeout=5000')
+        self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, data TEXT)')
         row = self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
-        self.data = json.loads(row[0]) if row else dict(identity=identity, cash=cash, position=0, candle=0, pending=None)
+        self.data = (
+            json.loads(row[0])
+            if row
+            else dict(
+                identity=identity,
+                cash=cash,
+                position=0.0,
+                candle=0,
+                pending=None,
+                third_party_fees={},
+            )
+        )
+        self.data.setdefault('third_party_fees', {})
         if self.data['identity'] != identity:
-            self.db.close()
-            self.lock.close()
+            self.close()
             raise ValueError('State belongs to another mode/symbol/strategy; use another database')
         if self.data['pending']:
-            self.db.close()
-            self.lock.close()
+            self.close()
             raise RuntimeError('Unresolved order: reconcile it with Binance before resuming; do not blindly retry')
         self.save()
+
     def save(self):
         self.db.execute('INSERT OR REPLACE INTO state VALUES (1,?)', (json.dumps(self.data),))
         self.db.commit()
 
+    def close(self):
+        if getattr(self, 'db', None) is not None:
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+        if getattr(self, 'lock', None) is not None:
+            try:
+                self.lock.close()
+            except OSError:
+                pass
+
 
 def step(exchange, state, args):
-    candles = public_read(exchange, exchange.fetch_ohlcv, args.symbol, args.timeframe, limit=args.slow + 2)
-    # Ignore the final, still-forming candle.
-    closed = candles[:-1]
+    closed = closed_candles(exchange, args.symbol, args.timeframe, limit=args.slow + 2)
     if len(closed) < args.slow + 1:
         raise ValueError('Insufficient closed candles')
-    stamp, price = closed[-1][0], float(closed[-1][4])
+    stamp, price = int(closed[-1][0]), float(closed[-1][4])
     if stamp <= state.data['candle']:
         return
     side = signal(closed, args.fast, args.slow)
     d = state.data
+    market = exchange.market(args.symbol)
     collect_dust(exchange, d, args.symbol, price)
     if (side == 'buy' and d['position'] == 0) or (side == 'sell' and d['position'] > 0):
         if side == 'buy':
-            budget = min(args.quote_amount, d['cash'] / (1 + args.fee))
+            budget = min(args.quote_amount, max(0.0, float(d['cash'])) / (1 + args.fee))
             if args.live:
                 balance = exchange.fetch_balance()
-                budget = min(budget, float(balance['free'].get(exchange.market(args.symbol)['quote'], 0)) / (1 + args.fee))
+                free_quote = max(0.0, float(balance['free'].get(market['quote'], 0)))
+                budget = min(budget, free_quote / (1 + args.fee))
             amount = order_amount(exchange, args.symbol, budget, price)
         else:
             amount = float(exchange.amount_to_precision(args.symbol, d['position']))
             order_amount(exchange, args.symbol, amount * price, price)
             if args.live:
-                free = float(exchange.fetch_balance()['free'].get(exchange.market(args.symbol)['base'], 0))
+                free = float(exchange.fetch_balance()['free'].get(market['base'], 0))
                 if free < amount:
                     raise ValueError('Insufficient base balance; reconcile position')
         symbol_tag = hashlib.sha256(args.symbol.encode()).hexdigest()[:8]
         client_id = f'spotbot-{symbol_tag}-{stamp}-{side}'
+        other_fees = {}
         if args.live:
             # Durable intent precedes submission. Any uncertain result halts restart.
             d['pending'] = client_id
             state.save()
-            order = exchange.create_order(args.symbol, 'market', side, amount, None, {'newClientOrderId': client_id})
+            if side == 'buy':
+                order = exchange.create_market_buy_order_with_cost(
+                    args.symbol, budget, {'newClientOrderId': client_id}
+                )
+            else:
+                order = exchange.create_order(
+                    args.symbol, 'market', 'sell', amount, None, {'newClientOrderId': client_id}
+                )
             if order.get('status') != 'closed' or not order.get('filled') or order.get('cost') is None:
                 raise RuntimeError('Order not conclusively filled; reconcile pending order')
             filled, cost = float(order['filled']), float(order['cost'])
             fees = order.get('fees') or ([order['fee']] if order.get('fee') else [])
-            base_fee = sum(float(f['cost']) for f in fees if f.get('currency') == exchange.market(args.symbol)['base'])
-            quote_fee = sum(float(f['cost']) for f in fees if f.get('currency') == exchange.market(args.symbol)['quote'])
+            base_fee = 0.0
+            quote_fee = 0.0
+            base_ccy = market['base']
+            quote_ccy = market['quote']
+            for fee_item in fees:
+                if not isinstance(fee_item, dict) or fee_item.get('cost') is None:
+                    continue
+                currency = fee_item.get('currency')
+                fee_cost = float(fee_item['cost'])
+                if currency == base_ccy:
+                    base_fee += fee_cost
+                elif currency == quote_ccy:
+                    quote_fee += fee_cost
+                elif currency:
+                    other_fees[currency] = other_fees.get(currency, 0.0) + fee_cost
         else:
-            filled, cost, base_fee, quote_fee = amount, amount * price, 0, amount * price * args.fee
+            filled, cost, base_fee, quote_fee = amount, amount * price, 0.0, amount * price * args.fee
+        if other_fees:
+            tracked = d.setdefault('third_party_fees', {})
+            for currency, fee_cost in other_fees.items():
+                tracked[currency] = float(tracked.get(currency, 0.0)) + fee_cost
         if side == 'buy':
-            d['cash'] -= cost + quote_fee
-            d['position'] += filled - base_fee
+            d['cash'] = max(0.0, float(d['cash']) - (cost + quote_fee))
+            d['position'] = max(0.0, float(d['position']) + filled - base_fee)
         else:
-            d['cash'] += cost - quote_fee
-            d['position'] = max(0.0, d['position'] - filled - base_fee)
+            d['cash'] = max(0.0, float(d['cash']) + cost - quote_fee)
+            d['position'] = max(0.0, float(d['position']) - filled - base_fee)
             collect_dust(exchange, d, args.symbol, price)
         d['pending'] = None
-        print(json.dumps(dict(side=side, amount=filled, cost=cost, mode='live' if args.live else 'paper')), flush=True)
+        event_log = dict(side=side, amount=filled, cost=cost, mode='live' if args.live else 'paper')
+        if other_fees:
+            event_log['third_party_fees'] = other_fees
+        print(json.dumps(event_log), flush=True)
     d['candle'] = stamp
     state.save()
 
@@ -1015,26 +1107,48 @@ def main():
         p.error('Invalid strategy, capital, fee or interval')
     if args.live and (args.confirm_live != 'BINANCE_SPOT_REAL_ORDERS' or args.state == 'paper.sqlite3'):
         p.error('Live mode requires --confirm-live BINANCE_SPOT_REAL_ORDERS and a separate --state')
-    config = {'enableRateLimit': True, 'timeout': args.timeout_ms, 'maxRetriesOnFailure': 0, 'options': {'defaultType': 'spot', 'fetchMarkets': {'types': ['spot']}, 'createMarketBuyOrderRequiresPrice': False}}
+    config = {'enableRateLimit': True, 'timeout': args.timeout_ms, 'maxRetriesOnFailure': 0, 'options': {'defaultType': 'spot', 'fetchMarkets': {'types': ['spot']}}}
     if args.live:
         if not all(os.getenv(k) for k in ['BINANCE_API_KEY', 'BINANCE_API_SECRET']):
             p.error('Missing Binance credentials in secure environment variables')
         config.update(apiKey=os.environ['BINANCE_API_KEY'], secret=os.environ['BINANCE_API_SECRET'])
     exchange = SpotExchange(config)
     exchange.session.trust_env = True
-    public_read(exchange, exchange.load_markets)
-    market = exchange.market(args.symbol)
-    if not market.get('spot') or market.get('active') is False:
-        p.error('An active spot market is required')
-    if args.timeframe not in exchange.timeframes:
-        p.error('Unsupported timeframe')
-    identity = [args.live, args.symbol, args.timeframe, args.fast, args.slow, args.capital, args.quote_amount, args.fee]
-    state = State(args.state, identity, args.capital)
-    while True:
-        step(exchange, state, args)
-        if args.once:
-            break
-        time.sleep(args.interval)
+    state = None
+    stop_requested = False
+
+    def _request_stop(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    _sig_module.signal(_sig_module.SIGINT, _request_stop)
+    if hasattr(_sig_module, 'SIGTERM'):
+        _sig_module.signal(_sig_module.SIGTERM, _request_stop)
+
+    try:
+        public_read(exchange, exchange.load_markets)
+        market = exchange.market(args.symbol)
+        if not market.get('spot') or market.get('active') is False:
+            p.error('An active spot market is required')
+        if args.timeframe not in exchange.timeframes:
+            p.error('Unsupported timeframe')
+        identity = [args.live, args.symbol, args.timeframe, args.fast, args.slow, args.capital, args.quote_amount, args.fee]
+        state = State(args.state, identity, args.capital)
+        while not stop_requested:
+            step(exchange, state, args)
+            if args.once or stop_requested:
+                break
+            deadline = time.monotonic() + args.interval
+            while not stop_requested and time.monotonic() < deadline:
+                time.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
+    finally:
+        if state is not None:
+            state.close()
+        if hasattr(exchange, 'close'):
+            try:
+                exchange.close()
+            except Exception:
+                pass
 
 
 if __name__ == '__main__':
@@ -1517,18 +1631,24 @@ class DailyRiskState:
     def remaining_daily_risk(self, config: RiskConfig) -> float:
         return max(0.0, self.daily_loss_limit(config) - self.consumed_loss)
 
-    def entry_block_reason(self, config: RiskConfig) -> str | None:
+    def entry_block_reason(
+        self, config: RiskConfig, risk_multiplier: float = 1.0
+    ) -> str | None:
+        if not isfinite(risk_multiplier) or not 0 < risk_multiplier <= 1:
+            raise ValueError("risk multiplier must be between 0 and 1")
         if self.halted:
             return self.halt_reason or "session is halted"
         if self.trade_count >= config.max_daily_trades:
             return "maximum daily trade count reached"
         if self.consecutive_losses >= config.max_consecutive_losses:
             return "maximum consecutive losses reached"
-        standard = self.standard_risk(config)
+        required = self.standard_risk(config) * risk_multiplier
         remaining = self.remaining_daily_risk(config)
         if remaining <= 0:
             return "daily loss limit reached"
-        if remaining < standard and not config.allow_reduced_risk_near_daily_limit:
+        if remaining < required and not config.allow_reduced_risk_near_daily_limit:
+            if risk_multiplier < 1.0:
+                return "remaining daily risk is below requested trade risk"
             return "remaining daily risk is below one standard trade risk"
         return None
 
@@ -1550,9 +1670,16 @@ class DailyRiskState:
             trade_count=self.trade_count + 1,
             consecutive_losses=self.consecutive_losses + 1 if trade_net < 0 else 0,
         )
-        reason = updated.entry_block_reason(config)
-        if reason:
-            return replace(updated, halted=True, halt_reason=reason)
+        if updated.trade_count >= config.max_daily_trades:
+            return replace(
+                updated, halted=True, halt_reason="maximum daily trade count reached"
+            )
+        if updated.consecutive_losses >= config.max_consecutive_losses:
+            return replace(
+                updated, halted=True, halt_reason="maximum consecutive losses reached"
+            )
+        if updated.remaining_daily_risk(config) <= 0:
+            return replace(updated, halted=True, halt_reason="daily loss limit reached")
         return updated
 
     def start_new_session(self, session_id: str, equity: float) -> "DailyRiskState":
@@ -1588,6 +1715,8 @@ def build_trade_plan(
     daily_state: DailyRiskState,
     config: RiskConfig = RiskConfig(),
     risk_multiplier: float = 1.0,
+    *,
+    include_entry_slippage: bool = True,
 ) -> TradePlan:
     if side not in {"long", "short"}:
         raise ValueError("side must be long or short")
@@ -1602,7 +1731,7 @@ def build_trade_plan(
         raise ValueError("long stop must be below entry")
     if side == "short" and stop_price <= entry_price:
         raise ValueError("short stop must be above entry")
-    reason = daily_state.entry_block_reason(config)
+    reason = daily_state.entry_block_reason(config, risk_multiplier=risk_multiplier)
     if reason:
         raise RuntimeError(reason)
 
@@ -1615,8 +1744,10 @@ def build_trade_plan(
         raise RuntimeError("remaining daily risk is below requested trade risk")
     risk_budget = min(standard_budget, remaining)
     price_distance = abs(entry_price - stop_price)
-    fee_distance = entry_price * config.fee_rate_per_side * 2
-    slippage_distance = entry_price * config.slippage_rate_per_side * 2
+    fee_distance = (entry_price + stop_price) * config.fee_rate_per_side
+    slippage_distance = (
+        (entry_price + stop_price) if include_entry_slippage else stop_price
+    ) * config.slippage_rate_per_side
     funding_distance = entry_price * config.funding_rate_buffer
     loss_per_unit = price_distance + fee_distance + slippage_distance + funding_distance
     quantity_by_risk = risk_budget / loss_per_unit
@@ -1867,14 +1998,14 @@ FILE: futures_paper.py
 import argparse
 from dataclasses import asdict, replace
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import signal
 import sqlite3
 import sys
+import threading
 import time
-from zoneinfo import ZoneInfo
 
 import ccxt
 import portalocker
@@ -1888,6 +2019,9 @@ from trade_checklist import ChecklistAssessment
 from state_resources import cleanup_on_error
 
 TF_MS = {'15m': 900_000, '4h': 14_400_000, '1d': 86_400_000}
+KST = timezone(timedelta(hours=9))
+FUNDING_INTERVAL_MS = 8 * 3_600_000
+FUNDING_JITTER_MS = 60_000
 
 
 class FuturesExchange(ccxt.binanceusdm):
@@ -1938,7 +2072,7 @@ class PaperState:
             """
             CREATE TABLE IF NOT EXISTS trades (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                opened_at INTEGER NOT NULL UNIQUE,
+                opened_at INTEGER NOT NULL,
                 closed_at INTEGER NOT NULL,
                 side TEXT NOT NULL,
                 entry_price REAL NOT NULL,
@@ -1947,12 +2081,29 @@ class PaperState:
                 gross_pnl REAL NOT NULL,
                 fees REAL NOT NULL,
                 net_pnl REAL NOT NULL,
-                reason TEXT NOT NULL
+                reason TEXT NOT NULL,
+                funding_pnl REAL NOT NULL DEFAULT 0,
+                UNIQUE(opened_at, closed_at)
             )
             """
         )
+        trades_sql_row = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='trades'"
+        ).fetchone()
+        if trades_sql_row and trades_sql_row[0]:
+            normalized_sql = " ".join(trades_sql_row[0].lower().split())
+            has_composite_unique = (
+                "unique(opened_at, closed_at)" in normalized_sql
+                or "unique (opened_at, closed_at)" in normalized_sql
+                or "unique(opened_at,closed_at)" in normalized_sql
+            )
+            if not has_composite_unique:
+                self._migrate_trades_table()
         if 'funding_pnl' not in {r[1] for r in self.db.execute('PRAGMA table_info(trades)')}:
             self.db.execute('ALTER TABLE trades ADD COLUMN funding_pnl REAL NOT NULL DEFAULT 0')
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trades_closed_at ON trades(closed_at DESC)"
+        )
         row = self.db.execute("SELECT data FROM state WHERE id=1").fetchone()
         self.data = (
             json.loads(row[0])
@@ -1973,6 +2124,57 @@ class PaperState:
                 "State belongs to another futures paper configuration; use another database"
             )
         self.save()
+
+    def _migrate_trades_table(self):
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(trades)")}
+        funding_expr = "funding_pnl" if "funding_pnl" in cols else "0.0"
+        self.db.commit()
+        old_isolation = self.db.isolation_level
+        self.db.isolation_level = None
+        try:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute(
+                """
+                CREATE TABLE trades_migrated (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    opened_at INTEGER NOT NULL,
+                    closed_at INTEGER NOT NULL,
+                    side TEXT NOT NULL,
+                    entry_price REAL NOT NULL,
+                    exit_price REAL NOT NULL,
+                    quantity REAL NOT NULL,
+                    gross_pnl REAL NOT NULL,
+                    fees REAL NOT NULL,
+                    net_pnl REAL NOT NULL,
+                    reason TEXT NOT NULL,
+                    funding_pnl REAL NOT NULL DEFAULT 0,
+                    UNIQUE(opened_at, closed_at)
+                )
+                """
+            )
+            self.db.execute(
+                f"""
+                INSERT INTO trades_migrated (
+                    id,opened_at,closed_at,side,entry_price,exit_price,quantity,
+                    gross_pnl,fees,net_pnl,reason,funding_pnl
+                )
+                SELECT id,opened_at,closed_at,side,entry_price,exit_price,quantity,
+                       gross_pnl,fees,net_pnl,reason,{funding_expr}
+                FROM trades
+                """
+            )
+            self.db.execute("DROP TABLE trades")
+            self.db.execute("ALTER TABLE trades_migrated RENAME TO trades")
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_trades_closed_at ON trades(closed_at DESC)"
+            )
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+        finally:
+            self.db.isolation_level = old_isolation
 
     def save(self):
         payload = json.dumps(self.data, separators=(",", ":"))
@@ -2023,7 +2225,13 @@ def public_read(method, *args, **kwargs):
             time.sleep(2 ** attempt)
 
 
-def closed_candles(exchange, symbol, timeframe, limit):
+def _check_contiguous(candles, timeframe):
+    step_ms = TF_MS[timeframe]
+    if any(int(b[0]) - int(a[0]) != step_ms for a, b in zip(candles, candles[1:])):
+        raise ccxt.NetworkError(f'Non-contiguous {timeframe} candles')
+
+
+def closed_candles(exchange, symbol, timeframe, limit, *, contiguous_window=None):
     candles = public_read(exchange.fetch_ohlcv, symbol, timeframe, limit=limit)
     now = exchange.milliseconds()
     candles = [c for c in candles if int(c[0]) + TF_MS[timeframe] <= now]
@@ -2031,14 +2239,16 @@ def closed_candles(exchange, symbol, timeframe, limit):
         raise ValueError(f"Insufficient {timeframe} candles")
     if now - (int(candles[-1][0]) + TF_MS[timeframe]) >= TF_MS[timeframe]:
         raise ccxt.NetworkError(f'Stale {timeframe} candles; skipping cycle')
-    if any(int(b[0]) - int(a[0]) != TF_MS[timeframe] for a, b in zip(candles, candles[1:])):
-        raise ccxt.NetworkError(f'Non-contiguous {timeframe} candles')
+    if contiguous_window is None:
+        _check_contiguous(candles, timeframe)
+    elif contiguous_window > 1:
+        _check_contiguous(candles[-contiguous_window:], timeframe)
     return candles
 
 
 def candle_session_id(timestamp_ms):
     instant = datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc)
-    return instant.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    return instant.astimezone(KST).date().isoformat()
 
 
 def current_equity(data, mark_price):
@@ -2075,7 +2285,7 @@ def automatic_assessment(
         ) / total_volume
         tolerance = max(
             volume_zone * 0.005,
-            atr(trigger_candles, 14),
+            atr(trigger_candles[:-1], 14),
         )
         location_valid = abs(float(last[4]) - volume_zone) <= tolerance
     else:
@@ -2190,46 +2400,84 @@ def _process_candle(
         state.data['bankrupt'] = True
     daily_state = _daily_state(state.data, session_id, max(opening_equity, 1e-12))
     stored = state.data['position']
-    stop_crossed = stored and (float(trigger[-1][3]) <= stored['stop_price'] if stored['side'] == 'long'
-                              else float(trigger[-1][2]) >= stored['stop_price'])
-    funding_delta = settle_funding(exchange, state, args, trigger[-1], exit_at_open=bool(stop_crossed))
+    liq_price = stored.get('liquidation_price') if stored else None
+    stop_crossed = bool(
+        stored
+        and (
+            float(trigger[-1][3]) <= stored['stop_price']
+            if stored['side'] == 'long'
+            else float(trigger[-1][2]) >= stored['stop_price']
+        )
+    )
+    liq_crossed = bool(
+        stored
+        and liq_price is not None
+        and (
+            float(trigger[-1][3]) <= float(liq_price)
+            if stored['side'] == 'long'
+            else float(trigger[-1][2]) >= float(liq_price)
+        )
+    )
+    funding_delta = settle_funding(
+        exchange, state, args, trigger[-1], exit_at_open=(stop_crossed or liq_crossed)
+    )
     equity = current_equity(state.data, mark_price)
-    daily_state = replace(daily_state, marked_equity_pnl=equity - daily_state.session_start_equity,
-                          funding_pnl=daily_state.funding_pnl + funding_delta)
+    daily_state = replace(
+        daily_state,
+        marked_equity_pnl=equity - daily_state.session_start_equity,
+        funding_pnl=daily_state.funding_pnl + funding_delta,
+    )
     position = _position(state.data)
     decision = decide(daily, four_hour, trigger, position, strategy_config)
-    if position.side != 'flat':
-        liquidation = state.data['position'].get('liquidation_price')
-        touched = liquidation and (float(trigger[-1][3]) <= liquidation if position.side == 'long'
-                                   else float(trigger[-1][2]) >= liquidation)
-        if touched and decision.reasons != ('protective stop crossed',):
-            decision = replace(decision, action=Action.EXIT_LONG if position.side == 'long' else Action.EXIT_SHORT,
-                               reasons=('approximate liquidation crossed',))
+    if position.side != 'flat' and liq_crossed:
+        decision = replace(
+            decision,
+            action=Action.EXIT_LONG if position.side == 'long' else Action.EXIT_SHORT,
+            reasons=('approximate liquidation crossed',),
+        )
 
     if decision.action in {Action.EXIT_LONG, Action.EXIT_SHORT}:
         stored = state.data["position"]
         side = stored["side"]
+        candle_open = float(trigger[-1][1])
         if decision.reasons == ("protective stop crossed",):
-            candle_open = float(trigger[-1][1])
             stop = float(stored["stop_price"])
             base_exit = min(candle_open, stop) if side == "long" else max(candle_open, stop)
         elif decision.reasons == ('approximate liquidation crossed',):
-            base_exit = float(stored['liquidation_price'])
+            liq = float(stored['liquidation_price'])
+            base_exit = min(candle_open, liq) if side == "long" else max(candle_open, liq)
         else:
             base_exit = mark_price
         exit_price = paper_fill(base_exit, side, False, args.slippage)
         quantity = float(stored["quantity"])
         direction = 1 if side == "long" else -1
-        gross_pnl = (exit_price - float(stored["entry_price"])) * quantity * direction
+        entry_price = float(stored["entry_price"])
+        entry_fee = float(stored["entry_fee"])
+        trade_funding_pnl = float(stored.get('funding_pnl', 0.0))
+        gross_pnl = (exit_price - entry_price) * quantity * direction
         exit_fee = exit_price * quantity * args.fee
-        total_fees = float(stored["entry_fee"]) + exit_fee
-        state.data["balance"] += gross_pnl - exit_fee
-        daily_state = replace(daily_state, marked_equity_pnl=state.data['balance'] - daily_state.session_start_equity)
+        total_fees = entry_fee + exit_fee
+        uncapped_net_pnl = gross_pnl - total_fees + trade_funding_pnl
+        isolated_margin = entry_price * quantity / args.leverage
+        net_pnl = max(uncapped_net_pnl, -isolated_margin)
+        if net_pnl > uncapped_net_pnl:
+            # Cap single isolated position loss at its isolated margin and keep ledger exact.
+            gross_pnl = net_pnl + total_fees - trade_funding_pnl
+        balance_delta = net_pnl + entry_fee - trade_funding_pnl
+        state.data["balance"] += balance_delta
+        daily_state = replace(
+            daily_state,
+            marked_equity_pnl=state.data['balance'] - daily_state.session_start_equity,
+        )
+        session_funding_pnl = daily_state.funding_pnl
         daily_state = daily_state.record_closed_trade(
             gross_pnl=gross_pnl,
             fees=total_fees,
+            funding_pnl=trade_funding_pnl,
             config=risk_config,
         )
+        # Preserve session-only funding_pnl (already incremented by funding_delta) without double-counting.
+        daily_state = replace(daily_state, funding_pnl=session_funding_pnl)
         trade = {
             "side": side,
             "entry_price": stored["entry_price"],
@@ -2237,8 +2485,8 @@ def _process_candle(
             "quantity": quantity,
             "gross_pnl": gross_pnl,
             "fees": total_fees,
-            "net_pnl": gross_pnl - total_fees + stored.get('funding_pnl', 0.0),
-            'funding_pnl': stored.get('funding_pnl', 0.0),
+            "net_pnl": net_pnl,
+            'funding_pnl': trade_funding_pnl,
             "opened_at": stored["opened_at"],
             "closed_at": stamp,
             "reason": decision.reasons[0],
@@ -2307,8 +2555,17 @@ def _process_candle(
             entry_price = paper_fill(mark_price, side, True, args.slippage)
             try:
                 stop_price = float(exchange.price_to_precision(args.symbol, result.trade_plan.stop_price))
-                plan = build_trade_plan(side, entry_price, stop_price, equity,
-                                        args.leverage, daily_state, risk_config, decision.risk_multiplier)
+                plan = build_trade_plan(
+                    side,
+                    entry_price,
+                    stop_price,
+                    equity,
+                    args.leverage,
+                    daily_state,
+                    risk_config,
+                    decision.risk_multiplier,
+                    include_entry_slippage=False,
+                )
                 quantity = float(exchange.amount_to_precision(args.symbol, plan.quantity))
                 validate_paper_order(exchange, args.symbol, quantity, entry_price)
                 entry_fee = entry_price * quantity * args.fee
@@ -2398,35 +2655,59 @@ def validate_paper_order(exchange, symbol, quantity, price):
             raise ValueError(f'above exchange maximum {kind}')
 
 
+def _funding_slot(timestamp_ms):
+    slot = round(timestamp_ms / FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS
+    return slot if abs(timestamp_ms - slot) <= FUNDING_JITTER_MS else timestamp_ms
+
+
 def settle_funding(exchange, state, args, candle, exit_at_open=False):
     stored = state.data['position']
     if not stored:
         return 0.0
     # Legacy positions start at their actual entry close; retain a durable cursor.
-    after = stored.get('funding_after', stored['opened_at'] + TF_MS['15m'])
+    after = int(stored.get('funding_after', stored['opened_at'] + TF_MS['15m']))
     # Intrabar stop time is unknown; assume earliest execution and exclude later funding.
     end = int(candle[0]) if exit_at_open else int(candle[0]) + TF_MS['15m']
     if end <= after:
         return 0.0
+    next_slot = (after // FUNDING_INTERVAL_MS + 1) * FUNDING_INTERVAL_MS
+    if next_slot > end:
+        stored['funding_after'] = end
+        return 0.0
+    query_end = end + FUNDING_JITTER_MS
     total = 0.0
-    cursor = after + 1
-    while cursor <= end:
-        rates = public_read(exchange.fetch_funding_rate_history, args.symbol, since=cursor,
-                            limit=1000, params={'endTime': end})
-        rates = sorted((r for r in rates if cursor <= r['timestamp'] <= end), key=lambda r: r['timestamp'])
+    cursor = max(0, next_slot - FUNDING_JITTER_MS)
+    while cursor <= query_end:
+        rates = public_read(
+            exchange.fetch_funding_rate_history,
+            args.symbol,
+            since=cursor,
+            limit=1000,
+            params={'endTime': query_end},
+        )
+        rates = sorted(
+            (r for r in rates if cursor <= int(r['timestamp']) <= query_end),
+            key=lambda r: int(r['timestamp']),
+        )
         for item in rates:
+            ts = int(item['timestamp'])
+            slot = _funding_slot(ts)
+            if not (after < slot <= end):
+                continue
             rate = float(item['fundingRate'])
             mark = float(item.get('markPrice') or (item.get('info') or {}).get('markPrice') or candle[1])
             if not math.isfinite(rate) or not math.isfinite(mark) or mark <= 0:
                 raise ValueError('invalid funding history')
             pnl = -rate * mark * stored['quantity'] * (1 if stored['side'] == 'long' else -1)
-            inserted = state.db.execute('INSERT OR IGNORE INTO funding_payments VALUES (?,?,?,?,?)',
-                (stored['opened_at'], item['timestamp'], rate, mark, pnl)).rowcount
+            inserted = state.db.execute(
+                'INSERT OR IGNORE INTO funding_payments VALUES (?,?,?,?,?)',
+                (stored['opened_at'], ts, rate, mark, pnl),
+            ).rowcount
             if inserted:
                 total += pnl
         if len(rates) < 1000:
             break
-        cursor = rates[-1]['timestamp'] + 1
+        cursor = int(rates[-1]['timestamp']) + 1
     state.data['balance'] += total
     stored['funding_pnl'] = stored.get('funding_pnl', 0.0) + total
     stored['funding_after'] = end
@@ -2435,32 +2716,71 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
 
 def paper_step(exchange, state, args, strategy_config, risk_config,
                assessment_builder=automatic_assessment):
-    daily = closed_candles(exchange, args.symbol, '1d', 1000)
-    four_hour = closed_candles(exchange, args.symbol, '4h', 1000)
-    trigger = closed_candles(exchange, args.symbol, '15m', 1000)
     last = state.data['candle']
+    # Lightweight 15m probe avoids fetching 1000 candles across 3 timeframes when no new candle closed.
+    probe = closed_candles(exchange, args.symbol, '15m', 5, contiguous_window=0)
+    if int(probe[-1][0]) <= last:
+        _emit(event='already_processed', candle=probe[-1][0])
+        return
+
+    daily = closed_candles(exchange, args.symbol, '1d', 1000, contiguous_window=0)
+    four_hour = closed_candles(exchange, args.symbol, '4h', 1000, contiguous_window=0)
+    trigger = closed_candles(exchange, args.symbol, '15m', 1000, contiguous_window=0)
     pending = [i for i, c in enumerate(trigger) if c[0] > last]
     if not pending:
         _emit(event='already_processed', candle=trigger[-1][0])
         return
+
+    required = max(
+        strategy_config.trigger_slow + 1,
+        strategy_config.atr_period + 1,
+        strategy_config.swing_lookback,
+        21,
+    )
+    regime_window = strategy_config.regime_slow + 1
+
     if not last:
         pending = [len(trigger) - 1]
     elif trigger[pending[0]][0] > last + TF_MS['15m']:
         state.data['recovery_halt'] = True
-        _record_event(state, last + 1, 'gap_warning', reasons=['history window exceeded; new entries disabled'],
-                      missing_from=last + TF_MS['15m'], available_from=trigger[pending[0]][0])
+        _record_event(
+            state,
+            last + 1,
+            'gap_warning',
+            reasons=['history window exceeded; new entries disabled'],
+            missing_from=last + TF_MS['15m'],
+            available_from=trigger[pending[0]][0],
+        )
         state.save()
+        if pending[0] < required - 1:
+            if state.data.get('position') is not None:
+                raise RuntimeError(
+                    'Open position history window exceeded; manual reconciliation required'
+                )
+            pending = [i for i in pending if i >= required - 1]
+            if not pending:
+                raise RuntimeError(
+                    'Insufficient history window to recover after gap; manual intervention required'
+                )
+
+    trigger_window_start = max(0, pending[0] - (required - 1))
+    _check_contiguous(trigger[trigger_window_start:], '15m')
+
     for index in pending:
         end = int(trigger[index][0]) + TF_MS['15m']
         d = [c for c in daily if c[0] + TF_MS['1d'] <= end]
         h = [c for c in four_hour if c[0] + TF_MS['4h'] <= end]
         if not d or not h or end - (d[-1][0] + TF_MS['1d']) >= TF_MS['1d'] or end - (h[-1][0] + TF_MS['4h']) >= TF_MS['4h']:
             raise ccxt.NetworkError('Regime candles are not aligned with trigger close')
-        required = max(strategy_config.trigger_slow + 1, strategy_config.atr_period + 1,
-                       strategy_config.swing_lookback, 21)
-        if len(d) < strategy_config.regime_slow + 1 or len(h) < strategy_config.regime_slow + 1 or index + 1 < required:
+        if len(d) < regime_window or len(h) < regime_window or index + 1 < required:
+            if state.data.get('position') is not None and index + 1 < required:
+                raise RuntimeError(
+                    'Open position history insufficient for replay; manual reconciliation required'
+                )
             # Never silently skip a candle that could have stopped an open position.
             raise ccxt.NetworkError('Insufficient aligned history for replay; collect older history before resuming')
+        _check_contiguous(d[-regime_window:], '1d')
+        _check_contiguous(h[-regime_window:], '4h')
         before = copy.deepcopy(state.data)
         try:
             _process_candle(exchange, state, args, strategy_config, risk_config, assessment_builder,
@@ -2488,6 +2808,11 @@ def main():
     parser.add_argument("--timeout-ms", type=int, default=3_500)
     parser.add_argument("--state", default="futures-paper.sqlite3")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--watch-stdin",
+        action="store_true",
+        help="Stop gracefully when stdin closes (EOF).",
+    )
     args = parser.parse_args()
 
     numeric = (
@@ -2568,6 +2893,25 @@ def main():
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _request_stop)
 
+    if args.watch_stdin:
+        def _watch_stdin():
+            nonlocal stop_requested
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            try:
+                while not stop_requested:
+                    chunk = stream.read(1)
+                    if not chunk:
+                        stop_requested = True
+                        break
+            except (OSError, ValueError):
+                stop_requested = True
+
+        threading.Thread(
+            target=_watch_stdin,
+            name="futures-paper-stdin-watcher",
+            daemon=True,
+        ).start()
+
     try:
         while not stop_requested:
             try:
@@ -2589,9 +2933,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (RegionRestricted, ccxt.BaseError, RuntimeError, ValueError) as error:
+    except (RegionRestricted, ccxt.BaseError, RuntimeError, ValueError, OSError, sqlite3.Error) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)
+    except KeyboardInterrupt:
+        raise SystemExit(130)
 
 
 ================================================================================
@@ -2772,12 +3118,19 @@ FILE: paper_data.py
 import argparse
 from contextlib import closing
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import time
+
+import portalocker
+
+CANDLE_DURATION_MS = 900_000
+BACKUP_DIR_PATTERN = re.compile(r"^\d{8}T\d{6}Z$")
 
 
 def readonly_connection(path):
@@ -2802,6 +3155,15 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def is_status_stale(last_candle, max_age_seconds, *, now_seconds=None):
+    if not last_candle:
+        return True
+    now = time.time() if now_seconds is None else float(now_seconds)
+    close_seconds = (float(last_candle) + CANDLE_DURATION_MS) / 1000.0
+    age = max(0.0, now - close_seconds)
+    return age > float(max_age_seconds)
+
+
 def read_status(path):
     source = _require_database(path)
     with closing(readonly_connection(source)) as database:
@@ -2824,6 +3186,37 @@ def read_status(path):
         "events": event_count,
         "closed_trades": trade_count,
         "closed_net_pnl": net_pnl,
+    }
+
+
+def clear_recovery_halt(path):
+    """Clear recovery_halt on a stopped paper-trading database."""
+    source = _require_database(path)
+    lock_file = open(str(source) + ".lock", "a", encoding="utf-8")
+    try:
+        try:
+            portalocker.lock(lock_file, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        except portalocker.exceptions.LockException as error:
+            raise RuntimeError(
+                "Another futures paper bot uses this state database; stop it before clearing recovery_halt"
+            ) from error
+        with closing(sqlite3.connect(source, timeout=5)) as database:
+            database.execute("PRAGMA busy_timeout=5000")
+            row = database.execute("SELECT data FROM state WHERE id=1").fetchone()
+            if row is None:
+                raise ValueError("Paper database has no state row")
+            state = json.loads(row[0])
+            previous = bool(state.get("recovery_halt", False))
+            state["recovery_halt"] = False
+            payload = json.dumps(state, separators=(",", ":"))
+            database.execute("INSERT OR REPLACE INTO state VALUES (1,?)", (payload,))
+            database.commit()
+    finally:
+        lock_file.close()
+    return {
+        "database": str(source),
+        "previous_recovery_halt": previous,
+        "recovery_halt": False,
     }
 
 
@@ -2872,11 +3265,17 @@ def export_database(source_path, output_directory):
             "SELECT candle,event,payload,created_at FROM events ORDER BY candle",
             output / "events.csv",
         )
+        trade_columns = {
+            col[1] for col in database.execute("PRAGMA table_info(trades)")
+        }
+        funding_select = (
+            "funding_pnl" if "funding_pnl" in trade_columns else "0.0 AS funding_pnl"
+        )
         _write_query_csv(
             database,
-            """
+            f"""
             SELECT opened_at,closed_at,side,entry_price,exit_price,quantity,
-                   gross_pnl,fees,net_pnl,reason
+                   gross_pnl,fees,{funding_select},net_pnl,reason
             FROM trades ORDER BY opened_at
             """,
             output / "trades.csv",
@@ -2902,30 +3301,65 @@ def export_database(source_path, output_directory):
     return manifest
 
 
-def backup_all(data_directory, output_directory):
+def _prune_old_backups(output_root, keep_days, *, exclude, now):
+    if keep_days is None:
+        return []
+    if keep_days < 0:
+        raise ValueError("keep_days must be non-negative")
+    cutoff = now - timedelta(days=keep_days)
+    pruned = []
+    for entry in sorted(output_root.iterdir()):
+        if entry == exclude or entry.is_symlink() or not entry.is_dir():
+            continue
+        if not BACKUP_DIR_PATTERN.fullmatch(entry.name):
+            continue
+        if not (entry / "manifest.json").is_file():
+            continue
+        try:
+            created = datetime.strptime(entry.name, "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            continue
+        if created < cutoff:
+            shutil.rmtree(entry)
+            pruned.append(entry.name)
+    return pruned
+
+
+def backup_all(data_directory, output_directory, keep_days=30, *, now=None):
+    if keep_days is not None and keep_days < 0:
+        raise ValueError("keep_days must be non-negative")
     data = Path(data_directory)
     sources = sorted(data.glob("*.sqlite3"))
     if not sources:
         raise FileNotFoundError(f"No paper databases found in {data}")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    target = Path(output_directory) / stamp
+    current_time = datetime.now(timezone.utc) if now is None else now
+    stamp = current_time.strftime("%Y%m%dT%H%M%SZ")
+    output_root = Path(output_directory)
+    target = output_root / stamp
     target.mkdir(parents=True, exist_ok=False)
     results = [
         backup_database(source, target / source.name)
         for source in sources
     ]
     manifest = {
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": current_time.isoformat(),
         "backups": results,
     }
     (target / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    pruned = _prune_old_backups(
+        output_root, keep_days, exclude=target, now=current_time
+    )
+    if pruned:
+        manifest["pruned"] = pruned
     return target, manifest
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -2944,14 +3378,18 @@ def main():
     all_parser = commands.add_parser("backup-all")
     all_parser.add_argument("--data-dir", required=True)
     all_parser.add_argument("--output-dir", required=True)
+    all_parser.add_argument("--keep-days", type=int, default=30)
 
-    args = parser.parse_args()
+    clear_parser = commands.add_parser("clear-recovery-halt")
+    clear_parser.add_argument("--state", required=True)
+
+    args = parser.parse_args(argv)
     if args.command == "status":
         result = read_status(args.state)
         if args.max_age_seconds is not None:
             if args.max_age_seconds <= 0:
                 parser.error('max-age-seconds must be positive')
-            result['stale'] = (time.time() - result['last_candle'] / 1000 > args.max_age_seconds)
+            result['stale'] = is_status_stale(result['last_candle'], args.max_age_seconds)
             if result['stale']:
                 print(json.dumps(result, ensure_ascii=False))
                 raise SystemExit(1)
@@ -2959,8 +3397,14 @@ def main():
         result = backup_database(args.state, args.output)
     elif args.command == "export":
         result = export_database(args.state, args.output_dir)
+    elif args.command == "clear-recovery-halt":
+        result = clear_recovery_halt(args.state)
     else:
-        target, manifest = backup_all(args.data_dir, args.output_dir)
+        if args.keep_days < 0:
+            parser.error("keep-days must be non-negative")
+        target, manifest = backup_all(
+            args.data_dir, args.output_dir, keep_days=args.keep_days
+        )
         result = {"directory": str(target), **manifest}
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
@@ -2979,9 +3423,12 @@ against a fixed symbol whitelist and drains child output streams continuously
 so long-running workers never block on OS pipe buffers.
 """
 
+import atexit
 from collections import deque
+import ctypes
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -3000,6 +3447,63 @@ RUNNER_TARGETS = {
 }
 AVAILABLE_SYMBOLS = tuple(RUNNER_TARGETS.keys())
 
+CHILD_ENV_WHITELIST = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "OS",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PROGRAMDATA",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "PYTHONIOENCODING",
+        "PYTHONUTF8",
+        "VIRTUAL_ENV",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+    }
+)
+_CHILD_ENV_WHITELIST_UPPER = frozenset(key.upper() for key in CHILD_ENV_WHITELIST)
+
+logger = logging.getLogger(__name__)
+
+
+def _build_child_env(source_env=None):
+    """Build a minimal child environment containing only whitelisted keys."""
+    source = os.environ if source_env is None else source_env
+    env = {}
+    is_windows = os.name == "nt"
+    for key, value in source.items():
+        if key in CHILD_ENV_WHITELIST or (
+            is_windows and key.upper() in _CHILD_ENV_WHITELIST_UPPER
+        ):
+            env[key] = value
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
 
 def _default_command(symbol, pair, db_path):
     return [
@@ -3010,7 +3514,119 @@ def _default_command(symbol, pair, db_path):
         "--allow-short",
         "--state",
         str(db_path),
+        "--watch-stdin",
     ]
+
+
+class _WindowsJobObject:
+    """Bind child worker processes to a Windows Job Object with kill-on-close."""
+
+    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+    def __init__(self):
+        self._handle = None
+        if os.name != "nt":
+            return
+        try:
+            from ctypes import wintypes
+
+            class _IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            kernel32.SetInformationJobObject.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                wintypes.LPVOID,
+                wintypes.DWORD,
+            ]
+            kernel32.SetInformationJobObject.restype = wintypes.BOOL
+            kernel32.AssignProcessToJobObject.argtypes = [
+                wintypes.HANDLE,
+                wintypes.HANDLE,
+            ]
+            kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            handle = kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = (
+                self.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            )
+            ok = kernel32.SetInformationJobObject(
+                handle,
+                self.JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if not ok:
+                kernel32.CloseHandle(handle)
+                return
+            self._kernel32 = kernel32
+            self._handle = handle
+            atexit.register(self.close)
+        except Exception:
+            logger.warning("Failed to initialize Windows Job Object", exc_info=True)
+            self._handle = None
+
+    def assign(self, process):
+        if not self._handle or os.name != "nt":
+            return False
+        proc_handle = getattr(process, "_handle", None)
+        if not proc_handle:
+            return False
+        try:
+            return bool(
+                self._kernel32.AssignProcessToJobObject(self._handle, int(proc_handle))
+            )
+        except Exception:
+            logger.warning("Failed to assign worker process to Job Object", exc_info=True)
+            return False
+
+    def close(self):
+        handle = self._handle
+        if handle and os.name == "nt":
+            self._handle = None
+            try:
+                self._kernel32.CloseHandle(handle)
+            except Exception:
+                pass
 
 
 @dataclass
@@ -3037,8 +3653,10 @@ class PaperRunnerManager:
         self._data_directory_getter = data_directory_getter
         self._enabled_getter = enabled_getter or (lambda: True)
         self._command_builder = command_builder or _default_command
-        self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._workers: dict[str, _ManagedWorker] = {}
+        self._job_object = _WindowsJobObject()
 
     @property
     def enabled(self) -> bool:
@@ -3078,20 +3696,33 @@ class PaperRunnerManager:
             except OSError:
                 pass
 
+    @staticmethod
+    def _close_stdin(process):
+        stream = getattr(process, "stdin", None)
+        if stream is None:
+            return
+        try:
+            stream.close()
+        except OSError:
+            pass
+
     def start(self, symbols=None):
         if not self.enabled:
             raise PermissionError("읽기 전용 모드에서는 웹 실행 제어가 비활성화되어 있습니다.")
         targets = self._normalize_symbols(symbols, allow_empty=False)
         data_dir = Path(self._data_directory_getter())
         data_dir.mkdir(parents=True, exist_ok=True)
+        env = _build_child_env()
 
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-
-        with self._lock:
+        with self._lifecycle_lock:
+            spawned = False
             for symbol in targets:
-                existing = self._workers.get(symbol)
-                if existing is not None and existing.process.poll() is None:
+                with self._state_lock:
+                    existing = self._workers.get(symbol)
+                    already_running = (
+                        existing is not None and existing.process.poll() is None
+                    )
+                if already_running:
                     continue
                 pair, filename = RUNNER_TARGETS[symbol]
                 db_path = data_dir / filename
@@ -3100,6 +3731,7 @@ class PaperRunnerManager:
                     command,
                     cwd=str(BASE_DIR),
                     env=env,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -3107,6 +3739,7 @@ class PaperRunnerManager:
                     errors="replace",
                     bufsize=1,
                 )
+                self._job_object.assign(process)
                 worker = _ManagedWorker(
                     symbol=symbol,
                     pair=pair,
@@ -3121,10 +3754,13 @@ class PaperRunnerManager:
                     daemon=True,
                 )
                 thread.start()
-                self._workers[symbol] = worker
+                with self._state_lock:
+                    self._workers[symbol] = worker
+                spawned = True
 
-        # Brief pause to catch immediate startup failures (e.g. lock contention).
-        time.sleep(0.15)
+            # Brief pause to catch immediate startup failures without blocking status().
+            if spawned:
+                time.sleep(0.15)
         return self.status()
 
     def stop(self, symbols=None):
@@ -3133,31 +3769,64 @@ class PaperRunnerManager:
             if symbols is None
             else self._normalize_symbols(symbols, allow_empty=True)
         )
-        to_wait = []
-        with self._lock:
-            for symbol in targets:
-                worker = self._workers.get(symbol)
-                if worker is None:
-                    continue
-                worker.stop_requested = True
-                if worker.process.poll() is None:
+        with self._lifecycle_lock:
+            to_wait = []
+            with self._state_lock:
+                for symbol in targets:
+                    worker = self._workers.get(symbol)
+                    if worker is None:
+                        continue
+                    worker.stop_requested = True
+                    if worker.process.poll() is None:
+                        to_wait.append(worker.process)
+
+            # Close stdin first so --watch-stdin workers exit gracefully (especially on Windows).
+            for process in to_wait:
+                self._close_stdin(process)
+
+            if os.name != "nt":
+                for process in to_wait:
+                    if process.poll() is None:
+                        try:
+                            process.terminate()
+                        except OSError:
+                            pass
+                deadline = time.monotonic() + 4.0
+                for process in to_wait:
+                    remaining = max(0.05, deadline - time.monotonic())
                     try:
-                        worker.process.terminate()
+                        process.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            process.kill()
+                            process.wait(timeout=1.0)
+                        except OSError:
+                            pass
+            else:
+                grace_deadline = time.monotonic() + 2.5
+                still_alive = []
+                for process in to_wait:
+                    remaining = max(0.05, grace_deadline - time.monotonic())
+                    try:
+                        process.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        still_alive.append(process)
+                for process in still_alive:
+                    try:
+                        process.terminate()
                     except OSError:
                         pass
-                    to_wait.append(worker.process)
-
-        deadline = time.monotonic() + 4.0
-        for process in to_wait:
-            remaining = max(0.05, deadline - time.monotonic())
-            try:
-                process.wait(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                try:
-                    process.kill()
-                    process.wait(timeout=1.0)
-                except OSError:
-                    pass
+                kill_deadline = time.monotonic() + 1.5
+                for process in still_alive:
+                    remaining = max(0.05, kill_deadline - time.monotonic())
+                    try:
+                        process.wait(timeout=remaining)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            process.kill()
+                            process.wait(timeout=1.0)
+                        except OSError:
+                            pass
         return self.status()
 
     def stop_all(self):
@@ -3166,7 +3835,7 @@ class PaperRunnerManager:
     def status(self):
         workers_info = {}
         running_symbols = []
-        with self._lock:
+        with self._state_lock:
             for symbol in AVAILABLE_SYMBOLS:
                 pair, filename = RUNNER_TARGETS[symbol]
                 worker = self._workers.get(symbol)
@@ -3224,15 +3893,22 @@ import logging
 import math
 import os
 from pathlib import Path
+import secrets
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from futures_risk import DailyRiskState, RiskConfig, build_trade_plan
+from futures_risk import (
+    DailyRiskState,
+    RiskConfig,
+    build_trade_plan,
+    validate_liquidation_buffer,
+)
 from paper_runner import PaperRunnerManager
 
 
@@ -3252,13 +3928,16 @@ def _default_data_directory():
 
 DATA_DIRECTORY = _default_data_directory()
 RECENT_LIMIT = 20
+CANDLE_DURATION_MS = 900_000
 STALE_THRESHOLD_SECONDS = 1800.0
+MAX_EQUITY_CURVE_POINTS = 200
 DEFAULT_RISK_FRACTION = 0.005
 DEFAULT_DAILY_LOSS_R = 3.0
 DEFAULT_MAX_DAILY_TRADES = 6
 DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
 FALSY_ENV = {"0", "false", "no", "off"}
-LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+RUNNER_CONTROL_TOKEN = secrets.token_urlsafe(32)
 
 logger = logging.getLogger(__name__)
 
@@ -3317,7 +3996,7 @@ class RunnerControlRequest(BaseModel):
 
 def _database_connection(path):
     connection = sqlite3.connect(
-        f"file:{Path(path).resolve()}?mode=ro",
+        Path(path).resolve().as_uri() + "?mode=ro",
         uri=True,
         timeout=5,
     )
@@ -3384,6 +4063,60 @@ def _event_reason(event_name, payload):
     return ""
 
 
+def _downsample_equity_curve(points, max_points=MAX_EQUITY_CURVE_POINTS):
+    """Downsample equity curve while preserving endpoints, peaks, and troughs."""
+    if len(points) <= max_points or max_points < 4:
+        return points
+
+    interior = points[1:-1]
+    num_buckets = max(1, (max_points - 2) // 2)
+    selected_indices = [0]
+
+    for bucket in range(num_buckets):
+        start = int(bucket * len(interior) / num_buckets)
+        end = int((bucket + 1) * len(interior) / num_buckets)
+        if start >= end:
+            continue
+        min_idx = start
+        max_idx = start
+        min_val = interior[start]["equity"]
+        max_val = interior[start]["equity"]
+        for idx in range(start + 1, end):
+            val = interior[idx]["equity"]
+            if val < min_val:
+                min_val = val
+                min_idx = idx
+            if val > max_val:
+                max_val = val
+                max_idx = idx
+        if min_idx == max_idx:
+            selected_indices.append(1 + min_idx)
+        elif min_idx < max_idx:
+            selected_indices.append(1 + min_idx)
+            selected_indices.append(1 + max_idx)
+        else:
+            selected_indices.append(1 + max_idx)
+            selected_indices.append(1 + min_idx)
+
+    selected_indices.append(len(points) - 1)
+
+    sampled = []
+    prev_equity = None
+    for idx in selected_indices:
+        pt = points[idx]
+        equity = float(pt["equity"])
+        net_pnl = 0.0 if prev_equity is None else equity - prev_equity
+        sampled.append(
+            {
+                "timestamp": pt["timestamp"],
+                "equity": equity,
+                "net_pnl": net_pnl,
+            }
+        )
+        prev_equity = equity
+    return sampled
+
+
 def _trade_performance(initial_capital, ordered_trades, last_candle):
     equity = float(initial_capital)
     peak = equity
@@ -3438,7 +4171,7 @@ def _trade_performance(initial_capital, ordered_trades, last_candle):
         "win_rate": win_rate,
         "max_drawdown_pct": max_drawdown_pct,
         "max_drawdown_amount": max_drawdown_amount,
-        "equity_curve": equity_curve,
+        "equity_curve": _downsample_equity_curve(equity_curve),
     }
 
 
@@ -3456,13 +4189,14 @@ def _risk_summary(state, initial_capital):
     if isinstance(daily, dict):
         session_equity = float(daily.get("session_start_equity") or initial_capital or 0.0)
         daily_loss_limit = session_equity * risk_fraction * daily_loss_r
-        gross = float(daily.get("gross_realized_pnl") or 0.0)
-        fees = float(daily.get("fees_paid") or 0.0)
-        funding = float(daily.get("funding_pnl") or 0.0)
-        realized_loss = max(0.0, -(gross - fees + funding))
         marked = daily.get("marked_equity_pnl")
-        marked_loss = max(0.0, -float(marked)) if marked is not None else 0.0
-        daily_loss_used = max(realized_loss, marked_loss)
+        if marked is not None:
+            daily_loss_used = max(0.0, -float(marked))
+        else:
+            gross = float(daily.get("gross_realized_pnl") or 0.0)
+            fees = float(daily.get("fees_paid") or 0.0)
+            funding = float(daily.get("funding_pnl") or 0.0)
+            daily_loss_used = max(0.0, -(gross - fees + funding))
         trade_count = int(daily.get("trade_count") or 0)
         consecutive_losses = int(daily.get("consecutive_losses") or 0)
         halted = bool(daily.get("halted", False))
@@ -3474,6 +4208,15 @@ def _risk_summary(state, initial_capital):
         consecutive_losses = 0
         halted = False
         halt_reason = None
+
+    bankrupt = bool(state.get("bankrupt", False))
+    recovery_halt = bool(state.get("recovery_halt", False))
+    if bankrupt:
+        halted = True
+        halt_reason = "account insolvent"
+    elif recovery_halt:
+        halted = True
+        halt_reason = halt_reason or "recovery_halt: history gap detected"
 
     daily_loss_pct = (
         min(100.0, (daily_loss_used / daily_loss_limit) * 100.0)
@@ -3490,6 +4233,8 @@ def _risk_summary(state, initial_capital):
         "max_consecutive_losses": DEFAULT_MAX_CONSECUTIVE_LOSSES,
         "halted": halted,
         "halt_reason": halt_reason,
+        "bankrupt": bankrupt,
+        "recovery_halt": recovery_halt,
     }
 
 
@@ -3497,7 +4242,8 @@ def _staleness(last_candle, now_seconds=None):
     if not last_candle:
         return True, None
     now = time.time() if now_seconds is None else float(now_seconds)
-    age = max(0.0, now - float(last_candle) / 1000.0)
+    close_seconds = (float(last_candle) + CANDLE_DURATION_MS) / 1000.0
+    age = max(0.0, now - close_seconds)
     return age >= STALE_THRESHOLD_SECONDS, age
 
 
@@ -3545,12 +4291,18 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None
                 }
             )
 
+        trade_columns = {
+            col[1] for col in database.execute("PRAGMA table_info(trades)")
+        }
+        funding_select = (
+            "funding_pnl" if "funding_pnl" in trade_columns else "0.0 AS funding_pnl"
+        )
         trades = [
             dict(item)
             for item in database.execute(
-                """
+                f"""
                 SELECT opened_at,closed_at,side,entry_price,exit_price,quantity,
-                       gross_pnl,fees,net_pnl,reason
+                       gross_pnl,fees,{funding_select},net_pnl,reason
                 FROM trades ORDER BY closed_at DESC LIMIT ?
                 """,
                 (recent_limit,),
@@ -3636,6 +4388,26 @@ def _build_summary(accounts):
         for a in accounts
         if a.get("is_stale") or (a.get("risk_summary") or {}).get("halted")
     )
+    worst_account = max(
+        accounts,
+        key=lambda a: (
+            float(a.get("max_drawdown_pct") or 0.0),
+            float(a.get("max_drawdown_amount") or 0.0),
+        ),
+        default=None,
+    )
+    if worst_account and float(worst_account.get("max_drawdown_amount") or 0.0) > 0:
+        worst_drawdown = {
+            "symbol": worst_account.get("symbol"),
+            "max_drawdown_pct": float(worst_account.get("max_drawdown_pct") or 0.0),
+            "max_drawdown_amount": float(worst_account.get("max_drawdown_amount") or 0.0),
+        }
+    else:
+        worst_drawdown = {
+            "symbol": None,
+            "max_drawdown_pct": 0.0,
+            "max_drawdown_amount": 0.0,
+        }
     return {
         "total_balance": total_balance,
         "total_initial_capital": total_initial_capital,
@@ -3647,10 +4419,16 @@ def _build_summary(accounts):
         "overall_win_rate": overall_win_rate,
         "active_positions": active_positions,
         "stale_or_halted_accounts": stale_or_halted_accounts,
+        "worst_drawdown": worst_drawdown,
     }
 
 
-def build_dashboard(data_directory=None, recent_limit=RECENT_LIMIT):
+def build_dashboard(
+    data_directory=None,
+    recent_limit=RECENT_LIMIT,
+    *,
+    include_control_token=True,
+):
     accounts = []
     errors = []
     for path in discover_databases(data_directory):
@@ -3663,6 +4441,11 @@ def build_dashboard(data_directory=None, recent_limit=RECENT_LIMIT):
             )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "control_token": (
+            RUNNER_CONTROL_TOKEN
+            if include_control_token and runner_manager.enabled
+            else None
+        ),
         "runner": runner_manager.status(),
         "summary": _build_summary(accounts),
         "accounts": accounts,
@@ -3670,17 +4453,147 @@ def build_dashboard(data_directory=None, recent_limit=RECENT_LIMIT):
     }
 
 
-def _require_local_runner_access(request: Request):
+def _parse_host_header(raw_host: str | None) -> tuple[str, int | None] | None:
+    if not raw_host:
+        return None
+    value = raw_host.strip()
+    if not value or any(ch in value for ch in ("/", "\\", "@", " ", "\t", "\r", "\n")):
+        return None
+    try:
+        parsed = urlsplit(f"//{value}")
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    return hostname.lower(), port
+
+
+def _has_forwarded_headers(headers) -> bool:
+    for key in headers.keys():
+        lower = key.lower()
+        if lower == "forwarded" or lower.startswith("x-forwarded-"):
+            return True
+    return False
+
+
+def _effective_port(scheme: str, port: int | None) -> int:
+    if port is not None:
+        return port
+    return 443 if scheme == "https" else 80
+
+
+def _is_direct_loopback_request(request: Request) -> bool:
+    headers = getattr(request, "headers", None) or {}
+    if _has_forwarded_headers(headers):
+        return False
+    client_host = request.client.host if getattr(request, "client", None) else None
+    if client_host not in LOOPBACK_HOSTS:
+        return False
+    parsed_host = _parse_host_header(headers.get("host"))
+    if parsed_host is None or parsed_host[0] not in LOOPBACK_HOSTS:
+        return False
+    return True
+
+
+def _require_local_runner_access(
+    request: Request, *, require_mutation_checks: bool = True
+):
+    headers = getattr(request, "headers", None) or {}
+    if _has_forwarded_headers(headers):
+        raise HTTPException(
+            status_code=403,
+            detail="프록시 경유(Forwarded) 요청에서는 실행 제어가 차단됩니다.",
+        )
+
+    client_host = request.client.host if getattr(request, "client", None) else None
+    if client_host not in LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="모의매매 실행 제어는 로컬 접속(127.0.0.1)에서만 허용됩니다.",
+        )
+
+    parsed_host = _parse_host_header(headers.get("host"))
+    if parsed_host is None or parsed_host[0] not in LOOPBACK_HOSTS:
+        raise HTTPException(
+            status_code=403,
+            detail="허용되지 않은 Host 헤더입니다.",
+        )
+    host_name, host_port = parsed_host
+
+    if not require_mutation_checks:
+        return
+
     if not runner_manager.enabled:
         raise HTTPException(
             status_code=403,
             detail="읽기 전용 모드에서는 웹 실행 제어가 비활성화되어 있습니다.",
         )
-    client_host = request.client.host if request.client else None
-    if client_host not in LOOPBACK_HOSTS:
+
+    content_type = (headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
         raise HTTPException(
             status_code=403,
-            detail="모의매매 실행 제어는 로컬 접속(127.0.0.1)에서만 허용됩니다.",
+            detail="Content-Type은 application/json이어야 합니다.",
+        )
+
+    sec_fetch_site = headers.get("sec-fetch-site")
+    origin = headers.get("origin")
+    if sec_fetch_site is not None and sec_fetch_site.strip().lower() != "same-origin":
+        raise HTTPException(
+            status_code=403,
+            detail="동일 출처(same-origin) 요청만 허용됩니다.",
+        )
+    if origin is not None:
+        try:
+            origin_parsed = urlsplit(origin.strip())
+            origin_host = origin_parsed.hostname.lower() if origin_parsed.hostname else None
+            origin_port = origin_parsed.port
+        except ValueError:
+            origin_parsed = None
+            origin_host = None
+            origin_port = None
+        req_url = getattr(request, "url", None)
+        req_scheme = (getattr(req_url, "scheme", None) or "http").lower()
+        if (
+            origin_parsed is None
+            or origin_parsed.scheme not in {"http", "https"}
+            or origin_parsed.scheme != req_scheme
+            or origin_host not in LOOPBACK_HOSTS
+            or origin_host != host_name
+            or _effective_port(origin_parsed.scheme, origin_port)
+            != _effective_port(req_scheme, host_port)
+            or origin_parsed.username is not None
+            or origin_parsed.password is not None
+            or origin_parsed.path not in {"", "/"}
+            or origin_parsed.query
+            or origin_parsed.fragment
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="허용되지 않은 Origin 헤더입니다.",
+            )
+    if origin is None and sec_fetch_site is None:
+        raise HTTPException(
+            status_code=403,
+            detail="동일 출처 검증 헤더(Origin 또는 Sec-Fetch-Site)가 필요합니다.",
+        )
+
+    provided_token = headers.get("x-coinpilot-token") or ""
+    if not provided_token or not secrets.compare_digest(
+        provided_token, RUNNER_CONTROL_TOKEN
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="유효한 제어 토큰(X-CoinPilot-Token)이 필요합니다.",
         )
 
 
@@ -3709,24 +4622,27 @@ def health():
     databases = discover_databases()
     return {
         "status": "ok",
+        "service": "coinpilot-lab",
         "databases": len(databases),
         "runner_running": runner_manager.status()["running"],
     }
 
 
 @app.get("/api/dashboard")
-def dashboard_api():
-    return JSONResponse(build_dashboard())
+def dashboard_api(request: Request):
+    include_token = runner_manager.enabled and _is_direct_loopback_request(request)
+    return JSONResponse(build_dashboard(include_control_token=include_token))
 
 
 @app.get("/api/runner/status")
-def runner_status_api():
+def runner_status_api(request: Request):
+    _require_local_runner_access(request, require_mutation_checks=False)
     return JSONResponse(runner_manager.status())
 
 
 @app.post("/api/runner/start")
 def runner_start_api(request: Request, payload: RunnerControlRequest | None = None):
-    _require_local_runner_access(request)
+    _require_local_runner_access(request, require_mutation_checks=True)
     symbols = payload.symbols if payload is not None else None
     try:
         return JSONResponse(runner_manager.start(symbols))
@@ -3738,7 +4654,7 @@ def runner_start_api(request: Request, payload: RunnerControlRequest | None = No
 
 @app.post("/api/runner/stop")
 def runner_stop_api(request: Request, payload: RunnerControlRequest | None = None):
-    _require_local_runner_access(request)
+    _require_local_runner_access(request, require_mutation_checks=True)
     symbols = payload.symbols if payload is not None else None
     try:
         return JSONResponse(runner_manager.stop(symbols))
@@ -3772,9 +4688,9 @@ def calculate_risk(payload: RiskCalcRequest):
         raise HTTPException(
             status_code=400, detail="1R 리스크 비율(%)은 0보다 크고 100보다 작아야 합니다."
         )
-    if not 1 <= payload.leverage <= 5:
+    if not 1 <= payload.leverage <= 2:
         raise HTTPException(
-            status_code=400, detail="레버리지는 1배에서 5배 사이로 입력해 주세요."
+            status_code=400, detail="레버리지는 1배에서 2배 사이로 입력해 주세요."
         )
     if not 0 <= payload.fee_pct < 100 or not 0 <= payload.slippage_pct < 100:
         raise HTTPException(
@@ -3806,6 +4722,18 @@ def calculate_risk(payload: RiskCalcRequest):
             daily_state=daily_state,
             config=config,
         )
+        entry_fee = plan.entry_price * plan.quantity * (payload.fee_pct / 100.0)
+        if plan.required_margin + entry_fee > payload.equity:
+            raise ValueError("필요 증거금과 진입 수수료 합계가 자본금을 초과합니다.")
+        liquidation = (
+            plan.entry_price * (1 - 1 / plan.leverage) / 0.995
+            if side == "long"
+            else plan.entry_price * (1 + 1 / plan.leverage) / 1.005
+        )
+        if not validate_liquidation_buffer(
+            side, plan.entry_price, plan.stop_price, liquidation
+        ):
+            raise ValueError("손절가가 근사 청산가 버퍼 기준을 충족하지 못합니다.")
     except (ValueError, RuntimeError) as error:
         raise HTTPException(
             status_code=400, detail=f"리스크 계산을 완료할 수 없습니다: {error}"
@@ -3824,12 +4752,15 @@ def calculate_risk(payload: RiskCalcRequest):
         "notional": plan.notional,
         "leverage": plan.leverage,
         "required_margin": plan.required_margin,
+        "entry_fee": entry_fee,
+        "approximate_liquidation_price": liquidation,
         "risk_budget": plan.risk_budget,
         "price_loss": plan.price_loss,
         "estimated_fees": plan.estimated_fees,
         "estimated_slippage": plan.estimated_slippage,
         "funding_buffer": plan.funding_buffer,
         "total_planned_loss": plan.total_planned_loss,
+        "take_profit_basis": "price_distance_excluding_costs",
         "take_profit_1r": payload.entry_price + direction * distance,
         "take_profit_2r": payload.entry_price + direction * distance * 2.0,
         "take_profit_3r": payload.entry_price + direction * distance * 3.0,
@@ -3868,7 +4799,11 @@ def is_server_running(base_url: str, timeout: float = 0.8) -> bool:
             if response.status != 200:
                 return False
             payload = json.loads(response.read().decode("utf-8", errors="replace"))
-            return isinstance(payload, dict) and payload.get("status") == "ok"
+            return (
+                isinstance(payload, dict)
+                and payload.get("status") == "ok"
+                and payload.get("service") == "coinpilot-lab"
+            )
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return False
 
@@ -3916,7 +4851,7 @@ def main(argv=None) -> int:
     data_dir = Path(args.data_dir).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     os.environ["PAPER_DATA_DIR"] = str(data_dir)
-    os.environ["PAPER_RUNNER_ENABLED"] = "true"
+    os.environ.setdefault("PAPER_RUNNER_ENABLED", "true")
 
     browser_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
     base_url = f"http://{browser_host}:{args.port}"
@@ -4039,7 +4974,7 @@ FILE: static/index.html
       <section class="section">
         <div class="section-head">
           <h2>실전 1R 포지션 계산기</h2>
-          <span class="section-note">futures_risk 기준 (자동 주문 없음)</span>
+          <span class="section-note">futures_risk 기준 · TP 참고가는 비용 제외 가격 거리 기준 (자동 주문 없음)</span>
         </div>
         <form id="risk-form" class="calc-form" novalidate>
           <div class="form-row">
@@ -4061,8 +4996,8 @@ FILE: static/index.html
               <input id="calc-risk-pct" name="risk_pct" type="number" step="0.05" min="0.05" max="10" value="0.5" required>
             </label>
             <label>
-              <span>레버리지 (1~5x)</span>
-              <input id="calc-leverage" name="leverage" type="number" step="0.5" min="1" max="5" value="2" required>
+              <span>레버리지 (1~2x)</span>
+              <input id="calc-leverage" name="leverage" type="number" step="0.5" min="1" max="2" value="2" required>
             </label>
           </div>
           <div class="form-row">
@@ -4833,10 +5768,14 @@ FILE: static/app.js
 ================================================================================
 "use strict";
 
+const MAX_CURVE_POINTS = 200;
+const MAX_SVG_CIRCLES = 60;
+
 const uiState = {
   selectedSymbol: "ALL",
   selectedEvent: "ALL",
   latestData: null,
+  controlToken: null,
   calcTimer: null,
   runnerBusy: false,
   runnerMessage: "",
@@ -4956,9 +5895,66 @@ function renderAccounts(accounts) {
     .join("");
 }
 
+function downsampleCurve(points, maxPoints = MAX_CURVE_POINTS) {
+  if (points.length <= maxPoints || maxPoints < 4) return points;
+  const interior = points.slice(1, -1);
+  const numBuckets = Math.max(1, Math.floor((maxPoints - 2) / 2));
+  const selected = [points[0]];
+
+  for (let bucket = 0; bucket < numBuckets; bucket += 1) {
+    const start = Math.floor((bucket * interior.length) / numBuckets);
+    const end = Math.floor(((bucket + 1) * interior.length) / numBuckets);
+    if (start >= end) continue;
+    let minIdx = start;
+    let maxIdx = start;
+    let minVal = Number(interior[start].equity);
+    let maxVal = Number(interior[start].equity);
+    for (let idx = start + 1; idx < end; idx += 1) {
+      const val = Number(interior[idx].equity);
+      if (val < minVal) {
+        minVal = val;
+        minIdx = idx;
+      }
+      if (val > maxVal) {
+        maxVal = val;
+        maxIdx = idx;
+      }
+    }
+    if (minIdx === maxIdx) {
+      selected.push(interior[minIdx]);
+    } else if (minIdx < maxIdx) {
+      selected.push(interior[minIdx], interior[maxIdx]);
+    } else {
+      selected.push(interior[maxIdx], interior[minIdx]);
+    }
+  }
+
+  selected.push(points[points.length - 1]);
+  return selected;
+}
+
+function selectCircleCoords(coords, maxCircles = MAX_SVG_CIRCLES) {
+  if (coords.length <= maxCircles) return coords;
+  let minIdx = 0;
+  let maxIdx = 0;
+  for (let i = 1; i < coords.length; i += 1) {
+    if (coords[i].equity < coords[minIdx].equity) minIdx = i;
+    if (coords[i].equity > coords[maxIdx].equity) maxIdx = i;
+  }
+  const indices = new Set([0, coords.length - 1, minIdx, maxIdx]);
+  const step = (coords.length - 1) / Math.max(1, maxCircles - 1);
+  for (let i = 0; i < maxCircles && indices.size < maxCircles; i += 1) {
+    indices.add(Math.min(coords.length - 1, Math.round(i * step)));
+  }
+  return Array.from(indices)
+    .sort((a, b) => a - b)
+    .slice(0, maxCircles)
+    .map((idx) => coords[idx]);
+}
+
 function buildCombinedCurve(accounts) {
   if (!accounts.length) return [];
-  if (accounts.length === 1) return accounts[0].equity_curve || [];
+  if (accounts.length === 1) return downsampleCurve(accounts[0].equity_curve || []);
   const initialTotal = accounts.reduce(
     (sum, a) => sum + Number(a.initial_capital || 0),
     0
@@ -4976,7 +5972,7 @@ function buildCombinedCurve(accounts) {
     equity += t.net_pnl;
     curve.push({ timestamp: t.timestamp, equity, net_pnl: t.net_pnl });
   }
-  return curve;
+  return downsampleCurve(curve);
 }
 
 function renderPerformanceAndChart(accounts) {
@@ -4998,18 +5994,40 @@ function renderPerformanceAndChart(accounts) {
   const totalLosses = accounts.reduce((s, a) => s + Number(a.losing_trades || 0), 0);
   const returnPct = totalInitial > 0 ? (totalNet / totalInitial) * 100 : 0;
   const winRate = totalTrades > 0 ? (totalWins / totalTrades) * 100 : 0;
-  const worstMddPct = Math.max(...accounts.map((a) => Number(a.max_drawdown_pct || 0)), 0);
-  const worstMddAmt = Math.max(...accounts.map((a) => Number(a.max_drawdown_amount || 0)), 0);
+
+  const worstAccount = accounts.reduce((best, acc) => {
+    const pctVal = Number(acc.max_drawdown_pct || 0);
+    const amtVal = Number(acc.max_drawdown_amount || 0);
+    if (!best) return acc;
+    const bestPct = Number(best.max_drawdown_pct || 0);
+    const bestAmt = Number(best.max_drawdown_amount || 0);
+    if (pctVal > bestPct || (pctVal === bestPct && amtVal > bestAmt)) return acc;
+    return best;
+  }, null);
+  const worstMddPct = Number(worstAccount?.max_drawdown_pct || 0);
+  const worstMddAmt = Number(worstAccount?.max_drawdown_amount || 0);
+  const isMultiAccount = accounts.length > 1;
+  const mddLabel = isMultiAccount ? "최대 낙폭 (독립 계좌 최악 MDD)" : "최대 낙폭 (MDD)";
+  const mddValue =
+    worstMddAmt > 0
+      ? isMultiAccount
+        ? `${esc(worstAccount.symbol)} -${pct(worstMddPct)} (-${money(worstMddAmt)})`
+        : `-${pct(worstMddPct)} (-${money(worstMddAmt)})`
+      : "0.00%";
 
   perf.innerHTML = [
     `<div class="perf-item"><span>누적 수익률</span><b class="${pnlClass(returnPct)}">${pct(returnPct)}</b></div>`,
     `<div class="perf-item"><span>승률</span><b>${totalTrades ? `${pct(winRate)} (${totalWins}승 ${totalLosses}패)` : "-"}</b></div>`,
-    `<div class="perf-item"><span>최대 낙폭 (MDD)</span><b class="${worstMddAmt > 0 ? "negative" : ""}">${worstMddAmt > 0 ? `-${pct(worstMddPct)} (-${money(worstMddAmt)})` : "0.00%"}</b></div>`,
+    `<div class="perf-item"><span>${mddLabel}</span><b class="${worstMddAmt > 0 ? "negative" : ""}">${mddValue}</b></div>`,
     `<div class="perf-item"><span>누적 수수료</span><b>${money(totalFees)} USDT</b></div>`,
   ].join("");
 
   const curve = buildCombinedCurve(accounts);
-  caption.textContent = `${uiState.selectedSymbol === "ALL" ? "전체 합산" : uiState.selectedSymbol} · ${Math.max(0, curve.length - 1)}건 청산 기준`;
+  const scopeLabel =
+    uiState.selectedSymbol === "ALL"
+      ? "전체 합산 (독립 계좌 기준)"
+      : uiState.selectedSymbol;
+  caption.textContent = `${scopeLabel} · ${totalTrades}건 청산 기준`;
 
   if (curve.length < 2) {
     chart.innerHTML = '<div class="empty">청산 거래가 1건 이상 쌓이면 누적 수익 곡선이 표시됩니다.</div>';
@@ -5042,7 +6060,7 @@ function renderPerformanceAndChart(accounts) {
   const fill = isUp ? "rgba(45,212,167,0.16)" : "rgba(251,113,133,0.16)";
   const baseY = coords[0].y.toFixed(1);
 
-  const circles = coords
+  const circles = selectCircleCoords(coords)
     .map((c) => `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3" fill="${stroke}"></circle>`)
     .join("");
 
@@ -5066,7 +6084,7 @@ function renderTables(accounts) {
 
   document.querySelector("#trades-count").textContent = `${trades.length}건`;
   document.querySelector("#trades").innerHTML = trades.length
-    ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입가</th><th>청산가</th><th>순손익</th><th>수수료</th><th>사유</th></tr></thead><tbody>${trades
+    ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입가</th><th>청산가</th><th>순손익</th><th>수수료</th><th>펀딩</th><th>사유</th></tr></thead><tbody>${trades
         .map(
           (t) => `<tr>
         <td>${when(t.closed_at)}</td>
@@ -5076,6 +6094,7 @@ function renderTables(accounts) {
         <td>${priceFmt(t.exit_price)}</td>
         <td class="${pnlClass(t.net_pnl)}">${money(t.net_pnl)}</td>
         <td>${money(t.fees)}</td>
+        <td class="${pnlClass(t.funding_pnl ?? 0)}">${money(t.funding_pnl ?? 0)}</td>
         <td class="reason-cell">${esc(t.reason)}</td>
       </tr>`
         )
@@ -5157,6 +6176,10 @@ function renderRunner(runner) {
 
 function render(data) {
   uiState.latestData = data;
+  uiState.controlToken =
+    typeof data.control_token === "string" && data.control_token
+      ? data.control_token
+      : null;
   const pill = document.querySelector("#status-pill");
   const updated = new Date(data.generated_at).toLocaleTimeString("ko-KR");
   const warnCount = Number(data.summary?.stale_or_halted_accounts || 0);
@@ -5194,9 +6217,16 @@ async function controlRunner(action) {
   if (uiState.latestData) renderRunner(uiState.latestData.runner);
 
   try {
+    if (!uiState.controlToken) {
+      await refresh();
+    }
+    const headers = { "Content-Type": "application/json" };
+    if (uiState.controlToken) {
+      headers["X-CoinPilot-Token"] = uiState.controlToken;
+    }
     const response = await fetch(`/api/runner/${action}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify(payload),
     });
     const body = await response.json();
@@ -5262,8 +6292,8 @@ async function runRiskCalculator() {
       `<div class="calc-cell"><span>필요 증거금 (${esc(body.leverage)}x)</span><b>${money(body.required_margin)} USDT</b></div>`,
       `<div class="calc-cell"><span>1R 허용 손실액</span><b>${money(body.risk_budget)} USDT</b></div>`,
       `<div class="calc-cell"><span>예상 수수료 + 슬리피지</span><b>${money(Number(body.estimated_fees) + Number(body.estimated_slippage))} USDT</b></div>`,
-      `<div class="calc-cell"><span>1R 익절 참고가</span><b class="positive">${priceFmt(body.take_profit_1r)}</b></div>`,
-      `<div class="calc-cell"><span>2R / 3R 익절 참고가</span><b class="positive">${priceFmt(body.take_profit_2r)} / ${priceFmt(body.take_profit_3r)}</b></div>`,
+      `<div class="calc-cell"><span>1R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_1r)}</b></div>`,
+      `<div class="calc-cell"><span>2R / 3R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_2r)} / ${priceFmt(body.take_profit_3r)}</b></div>`,
     ].join("");
   } catch (error) {
     errorBox.textContent = `계산 요청 실패: ${error.message}`;
@@ -5341,7 +6371,18 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
-    echo [CoinPilot Lab] 필수 패키지를 설치합니다...
+)
+
+set "NEED_INSTALL=0"
+if not exist ".venv\.installed" set "NEED_INSTALL=1"
+if "%NEED_INSTALL%"=="0" (
+    ".venv\Scripts\python.exe" -c "import ccxt, fastapi, uvicorn, portalocker" >nul 2>nul
+    if %errorlevel% neq 0 set "NEED_INSTALL=1"
+)
+
+if "%NEED_INSTALL%"=="1" (
+    if exist ".venv\.installed" del /f /q ".venv\.installed"
+    echo [CoinPilot Lab] 필수 패키지를 설치(또는 복구)합니다...
     ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul
     ".venv\Scripts\python.exe" -m pip install -r requirements.txt
     if %errorlevel% neq 0 (
@@ -5349,6 +6390,13 @@ if not exist ".venv\Scripts\python.exe" (
         pause
         exit /b 1
     )
+    ".venv\Scripts\python.exe" -c "import ccxt, fastapi, uvicorn, portalocker" >nul 2>nul
+    if %errorlevel% neq 0 (
+        echo [오류] 핵심 패키지 확인에 실패했습니다. .venv 폴더를 삭제한 뒤 다시 시도해 주세요.
+        pause
+        exit /b 1
+    )
+    echo ok>".venv\.installed"
 )
 
 ".venv\Scripts\python.exe" launcher.py %*
@@ -5370,8 +6418,14 @@ cd "$(dirname "$0")"
 if [ ! -x ".venv/bin/python" ]; then
   echo "[CoinPilot Lab] 최초 실행 환경을 구성합니다 (.venv 생성 중)..."
   python3 -m venv .venv
-  echo "[CoinPilot Lab] 필수 패키지를 설치합니다..."
+fi
+
+if [ ! -f ".venv/.installed" ] || ! .venv/bin/python -c "import ccxt, fastapi, uvicorn, portalocker" >/dev/null 2>&1; then
+  rm -f ".venv/.installed"
+  echo "[CoinPilot Lab] 필수 패키지를 설치(또는 복구)합니다..."
   .venv/bin/python -m pip install -r requirements.txt
+  .venv/bin/python -c "import ccxt, fastapi, uvicorn, portalocker"
+  touch ".venv/.installed"
 fi
 
 exec .venv/bin/python launcher.py "$@"
@@ -5381,88 +6435,232 @@ exec .venv/bin/python launcher.py "$@"
 FILE: tests/test_bot.py
 ================================================================================
 from types import SimpleNamespace
+import ccxt
 import pytest
 from bot import State, signal, order_amount, step
 
+TF_1M = 60_000
+BASE_TS = 1_700_000_040_000
+
+
 class Exchange:
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, order_response=None, now_offset_ms=30_000):
         self.urls = {'api': {'public': 'https://api.binance.com/api/v3'}}
         self.orders = []
+        self.buy_cost_orders = []
         self.fail = fail
+        self.order_response = order_response
+        self.now_offset_ms = now_offset_ms
+
+    def milliseconds(self):
+        # 4 closed candles at BASE_TS + 0..3*TF_1M; 5th candle at +4*TF_1M is still forming.
+        return BASE_TS + 4 * TF_1M + self.now_offset_ms
+
     def market(self, symbol):
-        return {'base':'BTC', 'quote':'USDT', 'limits':{'amount':{'min':0.001}, 'cost':{'min':5}}}
+        return {'base': 'BTC', 'quote': 'USDT', 'limits': {'amount': {'min': 0.001}, 'cost': {'min': 5}}}
+
     def amount_to_precision(self, symbol, amount):
         return str(int(amount * 1000) / 1000)
+
     def fetch_ohlcv(self, *args, **kwargs):
-        return [[i, 0, 0, 0, price, 0] for i, price in enumerate([10, 9, 8, 20, 999], 1)]
+        return [
+            [BASE_TS + i * TF_1M, 0, 0, 0, price, 0]
+            for i, price in enumerate([10, 9, 8, 20, 999])
+        ]
+
     def fetch_balance(self):
-        return {'free':{'USDT':100, 'BTC':10}}
+        return {'free': {'USDT': 100, 'BTC': 10}}
+
+    def create_market_buy_order_with_cost(self, symbol, cost, params=None):
+        self.buy_cost_orders.append((symbol, cost, params))
+        if self.fail:
+            raise TimeoutError('uncertain submission')
+        if self.order_response is not None:
+            return self.order_response
+        return {'status': 'closed', 'filled': 0.5, 'cost': 10, 'fees': []}
+
     def create_order(self, *args):
         self.orders.append(args)
         if self.fail:
             raise TimeoutError('uncertain submission')
-        return {'status':'closed', 'filled':0.5, 'cost':10, 'fees':[]}
+        if self.order_response is not None:
+            return self.order_response
+        return {'status': 'closed', 'filled': 0.5, 'cost': 10, 'fees': []}
+
 
 def args(live=False):
     return SimpleNamespace(symbol='BTC/USDT', timeframe='1m', fast=2, slow=3, quote_amount=10, fee=0.001, live=live)
 
+
 def test_crossovers():
-    candles=lambda values:[[0,0,0,0,v] for v in values]
-    assert signal(candles([10,9,8,20]),2,3)=='buy'
-    assert signal(candles([8,9,10,1]),2,3)=='sell'
-    assert signal(candles([1,2,3,4]),2,3) is None
+    candles = lambda values: [[0, 0, 0, 0, v] for v in values]
+    assert signal(candles([10, 9, 8, 20]), 2, 3) == 'buy'
+    assert signal(candles([8, 9, 10, 1]), 2, 3) == 'sell'
+    assert signal(candles([1, 2, 3, 4]), 2, 3) is None
+
 
 def test_minimum_and_rounding():
-    e=Exchange()
-    assert order_amount(e,'BTC/USDT',10,20)==0.5
-    with pytest.raises(ValueError): order_amount(e,'BTC/USDT',1,20)
+    e = Exchange()
+    assert order_amount(e, 'BTC/USDT', 10, 20) == 0.5
+    with pytest.raises(ValueError):
+        order_amount(e, 'BTC/USDT', 1, 20)
+
 
 def test_paper_and_restart_deduplication(tmp_path):
-    path=tmp_path/'state.db'
-    state=State(path,['paper'],100)
-    e=Exchange()
-    step(e,state,args())
-    assert state.data['position']==0.5
-    assert state.data['cash']==pytest.approx(89.99)
-    assert e.orders==[]
-    state.db.close()
-    state.lock.close()
-    state=State(path,['paper'],100)
-    step(e,state,args())
-    assert state.data['position']==0.5
-    assert state.data['candle']==4
+    path = tmp_path / 'state.db'
+    state = State(path, ['paper'], 100)
+    assert state.db.execute('PRAGMA journal_mode').fetchone()[0].lower() == 'wal'
+    assert state.db.execute('PRAGMA busy_timeout').fetchone()[0] == 5000
+    e = Exchange()
+    step(e, state, args())
+    assert state.data['position'] == 0.5
+    assert state.data['cash'] == pytest.approx(89.99)
+    assert e.orders == []
+    assert e.buy_cost_orders == []
+    state.close()
+    state = State(path, ['paper'], 100)
+    try:
+        step(e, state, args())
+        assert state.data['position'] == 0.5
+        assert state.data['candle'] == BASE_TS + 3 * TF_1M
+    finally:
+        state.close()
+
 
 def test_uncertain_order_blocks_restart(tmp_path):
-    path=tmp_path/'state.db'
-    state=State(path,['live'],100)
-    e=Exchange(fail=True)
-    with pytest.raises(TimeoutError): step(e,state,args(True))
-    assert len(e.orders)==1
-    state.db.close()
-    state.lock.close()
-    with pytest.raises(RuntimeError,match='Unresolved'): State(path,['live'],100)
+    path = tmp_path / 'state.db'
+    state = State(path, ['live'], 100)
+    e = Exchange(fail=True)
+    with pytest.raises(TimeoutError):
+        step(e, state, args(True))
+    assert len(e.buy_cost_orders) == 1
+    state.close()
+    with pytest.raises(RuntimeError, match='Unresolved'):
+        State(path, ['live'], 100)
 
-def test_successful_live_bookkeeping(tmp_path):
-    state=State(tmp_path/'state.db',['live'],100)
-    e=Exchange()
-    step(e,state,args(True))
-    assert len(e.orders)==1
-    assert state.data['pending'] is None
-    assert state.data['position']==0.5
-    assert state.data['cash']==90
+
+def test_successful_live_bookkeeping_and_third_party_bnb_fee(tmp_path):
+    state = State(tmp_path / 'state.db', ['live'], 100)
+    try:
+        e = Exchange(
+            order_response={
+                'status': 'closed',
+                'filled': 0.5,
+                'cost': 10.0,
+                'fees': [
+                    {'currency': 'BNB', 'cost': 0.0025},
+                ],
+            }
+        )
+        step(e, state, args(True))
+        assert len(e.buy_cost_orders) == 1
+        assert e.buy_cost_orders[0][0] == 'BTC/USDT'
+        assert e.buy_cost_orders[0][1] == pytest.approx(10.0)
+        assert e.orders == []
+        assert state.data['pending'] is None
+        assert state.data['position'] == pytest.approx(0.5)
+        assert state.data['cash'] == pytest.approx(90.0)
+        assert state.data['third_party_fees'] == {'BNB': pytest.approx(0.0025)}
+    finally:
+        state.close()
+
+
+def test_cash_never_goes_negative_on_live_overfill(tmp_path):
+    state = State(tmp_path / 'state.db', ['live'], 10.5)
+    try:
+        e = Exchange(
+            order_response={
+                'status': 'closed',
+                'filled': 0.5,
+                'cost': 11.0,
+                'fees': [{'currency': 'USDT', 'cost': 0.5}],
+            }
+        )
+        step(e, state, args(True))
+        assert state.data['cash'] == 0.0
+    finally:
+        state.close()
+
+
+def test_stale_candles_rejected_by_close_time_validation(tmp_path):
+    state = State(tmp_path / 'state.db', ['paper'], 100)
+    try:
+        # Advance clock well past the latest closed candle -> stale.
+        e = Exchange(now_offset_ms=5 * TF_1M)
+        with pytest.raises(ccxt.NetworkError, match='Stale'):
+            step(e, state, args())
+    finally:
+        state.close()
+
+
+def test_offline_ccxt_binance_market_buy_with_cost_payload():
+    ex = ccxt.binance({'options': {'defaultType': 'spot'}})
+    ex.precisionMode = ccxt.TICK_SIZE
+    ex.set_markets(
+        [
+            {
+                'id': 'BTCUSDT',
+                'symbol': 'BTC/USDT',
+                'base': 'BTC',
+                'quote': 'USDT',
+                'spot': True,
+                'margin': False,
+                'swap': False,
+                'future': False,
+                'option': False,
+                'type': 'spot',
+                'precision': {'amount': 0.00001, 'price': 0.01, 'cost': 0.01},
+                'limits': {'amount': {'min': 0.0001}, 'cost': {'min': 5.0}},
+                'info': {'orderTypes': ['LIMIT', 'MARKET']},
+            }
+        ]
+    )
+    # Market buy with cost sends quoteOrderQty (not base quantity) without createMarketBuyOrderRequiresPrice=False.
+    buy_req = ex.create_order_request(
+        'BTC/USDT',
+        'market',
+        'buy',
+        10.0,
+        None,
+        {'cost': 10.0, 'newClientOrderId': 'spotbot-test-buy'},
+    )
+    assert buy_req['symbol'] == 'BTCUSDT'
+    assert buy_req['side'] == 'BUY'
+    assert buy_req['type'] == 'MARKET'
+    assert buy_req['quoteOrderQty'] == '10'
+    assert 'quantity' not in buy_req
+    assert buy_req['newClientOrderId'] == 'spotbot-test-buy'
+
+    # Market sell sends base quantity (not quoteOrderQty).
+    sell_req = ex.create_order_request(
+        'BTC/USDT',
+        'market',
+        'sell',
+        0.001,
+        None,
+        {'newClientOrderId': 'spotbot-test-sell'},
+    )
+    assert sell_req['side'] == 'SELL'
+    assert sell_req['quantity'] == '0.001'
+    assert 'quoteOrderQty' not in sell_req
+
 
 def test_state_isolation(tmp_path):
-    path=tmp_path/'state.db'
-    state=State(path,['paper'],100)
-    state.db.close()
-    state.lock.close()
-    with pytest.raises(ValueError): State(path,['live'],100)
+    path = tmp_path / 'state.db'
+    state = State(path, ['paper'], 100)
+    state.close()
+    with pytest.raises(ValueError):
+        State(path, ['live'], 100)
 
 
 def test_single_process_lock(tmp_path):
-    path=tmp_path/'state.db'
-    state=State(path,['paper'],100)
-    with pytest.raises(RuntimeError,match='Another bot'): State(path,['paper'],100)
+    path = tmp_path / 'state.db'
+    state = State(path, ['paper'], 100)
+    try:
+        with pytest.raises(RuntimeError, match='Another bot'):
+            State(path, ['paper'], 100)
+    finally:
+        state.close()
 
 
 ================================================================================
@@ -5524,15 +6722,20 @@ def test_invalid_request_is_not_retried():
 ================================================================================
 FILE: tests/test_futures_paper.py
 ================================================================================
+import json
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
 from futures_paper import (
+    FUNDING_INTERVAL_MS,
     PaperState,
     automatic_assessment,
+    candle_session_id,
     current_equity,
     paper_step,
+    settle_funding,
 )
 from futures_risk import RiskConfig
 from futures_strategy import StrategyConfig
@@ -5664,6 +6867,315 @@ def test_automatic_checklist_requires_oi_and_volume_confirmation():
     assert not assessment.volume_confirmed
 
 
+def test_candle_session_id_works_without_tzdata(monkeypatch):
+    import zoneinfo
+
+    def _no_tzdata(_key):
+        raise zoneinfo.ZoneInfoNotFoundError("no tzdata")
+
+    monkeypatch.setattr(zoneinfo, "ZoneInfo", _no_tzdata)
+    # 2026-01-01 14:59:59 UTC == 2026-01-01 23:59:59 KST
+    assert candle_session_id(1_767_279_599_000) == "2026-01-01"
+    # 2026-01-01 15:00:00 UTC == 2026-01-02 00:00:00 KST
+    assert candle_session_id(1_767_279_600_000) == "2026-01-02"
+
+
+def test_lightweight_probe_skips_heavy_fetches_when_already_processed(tmp_path):
+    calls = []
+
+    class TrackingExchange(Exchange):
+        def fetch_ohlcv(self, symbol, timeframe, limit):
+            calls.append((timeframe, limit))
+            return super().fetch_ohlcv(symbol, timeframe, limit)
+
+    exchange = TrackingExchange()
+    state = PaperState(tmp_path / "probe.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        calls.clear()
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert calls == [("15m", 5)]
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_historical_4h_gap_outside_window_and_flat_over_1000_gap_recovery(tmp_path):
+    class Historical4hGapExchange(Exchange):
+        def fetch_ohlcv(self, symbol, timeframe, limit):
+            values = super().fetch_ohlcv(symbol, timeframe, limit)
+            if timeframe == "4h":
+                # Drop 1 old 4h candle far before the required 201-candle window.
+                return values[:5] + values[6:]
+            return values
+
+    exchange = Historical4hGapExchange()
+    state = PaperState(tmp_path / "gap4h.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["position"]["side"] == "long"
+
+        # Close position so account is flat, then jump >1000 candles forward.
+        state.data["position"] = None
+        state.save()
+        for candle in exchange.trigger:
+            candle[0] += 1_500 * 900_000
+
+        # Flat account recovers cleanly from safe index (required - 1) without infinite loop.
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["recovery_halt"] is True
+        assert state.data["candle"] == exchange.trigger[-1][0]
+        assert state.data["position"] is None
+        assert (
+            state.db.execute(
+                "SELECT COUNT(*) FROM events WHERE event='gap_warning'"
+            ).fetchone()[0]
+            == 1
+        )
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_funding_jitter_entry_exclusion_exit_inclusion_and_consecutive_losses(tmp_path):
+    slot_8h = 1_700_035_200_000  # Exact 8h UTC boundary (divisible by 28_800_000)
+    assert slot_8h % FUNDING_INTERVAL_MS == 0
+
+    # 1) Entry at exact 08:00:00.000 UTC -> fundingTime at 08:00:00.005 (+5ms) MUST be excluded.
+    state_entry = PaperState(tmp_path / "f_entry.db", ["test"], 1_000)
+    state_entry.data["position"] = {
+        "side": "long",
+        "entry_price": 100.0,
+        "stop_price": 90.0,
+        "quantity": 1.0,
+        "entry_fee": 0.05,
+        "opened_at": slot_8h - 900_000,
+        "funding_after": slot_8h,
+        "funding_pnl": 0.0,
+        "liquidation_price": 50.0,
+    }
+    state_entry.save()
+
+    funding_calls = []
+
+    class JitterExchange(Exchange):
+        def fetch_funding_rate_history(self, symbol, since=None, limit=1000, params=None):
+            funding_calls.append((since, params))
+            return [
+                {
+                    "timestamp": slot_8h + 5,
+                    "fundingRate": 0.01,
+                    "info": {"markPrice": "100"},
+                }
+            ]
+
+    ex = JitterExchange()
+    try:
+        # Candle 08:00..08:15 after entry at 08:00 does NOT cross the next 8h boundary -> 0 funding.
+        delta_entry = settle_funding(
+            ex, state_entry, args(), [slot_8h, 100, 101, 99, 100, 1]
+        )
+        assert delta_entry == 0.0
+        assert funding_calls == []
+
+        # Even if skipping ahead to 16:00, slot_8h + 5 maps to slot_8h == after -> still excluded.
+        delta_later = settle_funding(
+            ex,
+            state_entry,
+            args(),
+            [slot_8h + FUNDING_INTERVAL_MS - 900_000, 100, 101, 99, 100, 1],
+        )
+        assert delta_later == 0.0
+        assert state_entry.data["position"]["funding_pnl"] == 0.0
+    finally:
+        state_entry.db.close()
+        state_entry.lock.close()
+
+    # 2) Held across 08:00 and closed at 08:00 candle close -> fundingTime = 08:00:00.005 included,
+    #    and when funding turns a gross winner into a net loss, consecutive_losses increments!
+    ex_exit = JitterExchange()
+    # Position opens on trigger[21] closing at slot_8h - 900_000 (07:45 UTC).
+    start_ts = slot_8h - 23 * 900_000
+    ex_exit.trigger = turn_up(start_ts)
+    assert ex_exit.trigger[-1][0] + 900_000 == slot_8h - 900_000
+
+    state_exit = PaperState(tmp_path / "f_exit.db", ["test"], 1_000)
+    try:
+        paper_step(ex_exit, state_exit, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state_exit.data["position"] is not None
+        # Adjust entry/qty so exit at 110.5 is a tiny gross winner, overwhelmed by funding loss.
+        state_exit.data["position"]["entry_price"] = 109.5
+        state_exit.data["position"]["stop_price"] = 90.0
+        state_exit.data["position"]["quantity"] = 2.0
+        state_exit.data["position"]["entry_fee"] = 0.05
+        state_exit.save()
+
+        # Next candle 07:45..08:00 closes at slot_8h with strategy exit (trend turn down, no stop hit).
+        # Trigger a signal exit by dropping close slightly below fast/slow crossover while keeping > entry.
+        ex_exit.trigger = ex_exit.trigger + [[slot_8h - 900_000, 110.5, 111.0, 109.8, 109.9, 2]]
+        funding_calls.clear()
+        # Force an exit decision via strategy_config or exit directly on candle close.
+        # Move stop below low so exit_at_open is False and candle crosses 08:00 boundary.
+        ex_exit.fetch_funding_rate_history = lambda symbol, since=None, limit=1000, params=None: (
+            funding_calls.append((since, params))
+            or [{"timestamp": slot_8h + 5, "fundingRate": 0.05, "info": {"markPrice": "110"}}]
+        )
+        # Make trigger cross bearish right on candle 22 at close 110.0 (> entry 109.0 -> gross profit, funding = -11.0).
+        state_exit.data["position"]["entry_price"] = 109.0
+        state_exit.save()
+        ex_exit.trigger = candles(
+            [115.0] * 21 + [116.0, 110.0],
+            start=start_ts,
+            volumes=[1] * 21 + [2, 2],
+        )
+        ex_exit.trigger[-1] = [slot_8h - 900_000, 115.0, 116.0, 109.8, 110.0, 2]
+        state_exit.data["candle"] = slot_8h - 2 * 900_000
+        state_exit.save()
+
+        paper_step(ex_exit, state_exit, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert funding_calls, "Expected funding history lookup across 8h boundary"
+        assert funding_calls[0][1]["endTime"] == slot_8h + 60_000
+        assert state_exit.data["position"] is None
+        trade = state_exit.data["trades"][-1]
+        assert trade["gross_pnl"] - trade["fees"] > 0
+        assert trade["funding_pnl"] == pytest.approx(-11.0)
+        assert trade["net_pnl"] < 0
+        assert state_exit.data["daily"]["consecutive_losses"] == 1
+    finally:
+        state_exit.db.close()
+        state_exit.lock.close()
+
+
+def test_isolated_liquidation_cap_keeps_balance_delta_equal_to_net_pnl(tmp_path):
+    exchange = Exchange()
+    state = PaperState(tmp_path / "liq.db", ["test"], 1_000)
+    try:
+        balance_before_entry = state.data["balance"]
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        pos = state.data["position"]
+        assert pos is not None
+        isolated_margin = pos["entry_price"] * pos["quantity"] / args().leverage
+
+        # Catastrophic gap below BOTH protective stop AND liquidation price (~55.28).
+        next_ts = state.data["candle"] + 900_000
+        exchange.trigger = exchange.trigger + [[next_ts, 10.0, 12.0, 5.0, 10.0, 2]]
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+
+        assert state.data["position"] is None
+        trade = state.data["trades"][-1]
+        assert trade["reason"] == "approximate liquidation crossed"
+        assert trade["net_pnl"] == pytest.approx(-isolated_margin)
+        assert state.data["balance"] - balance_before_entry == pytest.approx(trade["net_pnl"])
+        assert (
+            trade["gross_pnl"] - trade["fees"] + trade["funding_pnl"]
+            == pytest.approx(trade["net_pnl"])
+        )
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_legacy_trades_unique_opened_at_migrates_and_supports_partial_exits(tmp_path):
+    db_path = tmp_path / "legacy.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE state (id INTEGER PRIMARY KEY, data TEXT)")
+    conn.execute(
+        """
+        CREATE TABLE trades (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            opened_at INTEGER NOT NULL UNIQUE,
+            closed_at INTEGER NOT NULL,
+            side TEXT NOT NULL,
+            entry_price REAL NOT NULL,
+            exit_price REAL NOT NULL,
+            quantity REAL NOT NULL,
+            gross_pnl REAL NOT NULL,
+            fees REAL NOT NULL,
+            net_pnl REAL NOT NULL,
+            reason TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO state VALUES (1, ?)",
+        (
+            json.dumps(
+                {
+                    "identity": ["test"],
+                    "balance": 1009.5,
+                    "position": None,
+                    "candle": 1000,
+                    "daily": None,
+                    "trades": [],
+                }
+            ),
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO trades (opened_at,closed_at,side,entry_price,exit_price,quantity,gross_pnl,fees,net_pnl,reason)
+        VALUES (1000, 2000, 'long', 100.0, 110.0, 1.0, 10.0, 0.5, 9.5, 'partial_1')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    state = PaperState(db_path, ["test"], 1_000)
+    try:
+        # Index created and schema migrated to composite UNIQUE(opened_at, closed_at).
+        indexes = {
+            row[0]
+            for row in state.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='trades'"
+            )
+        }
+        assert "idx_trades_closed_at" in indexes
+
+        # Second partial exit sharing the same opened_at with a different closed_at succeeds.
+        state.record_trade(
+            {
+                "opened_at": 1000,
+                "closed_at": 3000,
+                "side": "long",
+                "entry_price": 100.0,
+                "exit_price": 115.0,
+                "quantity": 1.0,
+                "gross_pnl": 15.0,
+                "fees": 0.5,
+                "funding_pnl": 0.2,
+                "net_pnl": 14.7,
+                "reason": "partial_2",
+            }
+        )
+        # Duplicate (opened_at, closed_at) is ignored cleanly.
+        state.record_trade(
+            {
+                "opened_at": 1000,
+                "closed_at": 3000,
+                "side": "long",
+                "entry_price": 100.0,
+                "exit_price": 115.0,
+                "quantity": 1.0,
+                "gross_pnl": 15.0,
+                "fees": 0.5,
+                "funding_pnl": 0.2,
+                "net_pnl": 14.7,
+                "reason": "duplicate",
+            }
+        )
+        state.db.commit()
+        rows = state.db.execute(
+            "SELECT opened_at, closed_at, funding_pnl, reason FROM trades ORDER BY closed_at"
+        ).fetchall()
+        assert rows == [
+            (1000, 2000, 0.0, "partial_1"),
+            (1000, 3000, 0.2, "partial_2"),
+        ]
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
 ================================================================================
 FILE: tests/test_futures_risk.py
 ================================================================================
@@ -5768,6 +7280,48 @@ def test_optional_four_part_take_profit_plan_is_directional():
         build_take_profit_plan("long", 100, 8, [99, 101], [0.5, 0.5])
     with pytest.raises(ValueError, match="total 1"):
         build_take_profit_plan("short", 100, 8, [99, 98], [0.25, 0.25])
+
+
+def test_reduced_short_allowed_when_remaining_daily_risk_covers_quarter_r():
+    config = RiskConfig(risk_fraction=0.005, daily_loss_limit_r=3.0, max_consecutive_losses=5)
+    # 1R = 5.0, daily limit = 15.0. Consume 12.5 -> remaining = 2.5 (0.5R: < 1R, >= 0.25R).
+    current = state().record_closed_trade(-12.5, config=config)
+    assert not current.halted
+    assert current.entry_block_reason(config, risk_multiplier=1.0) is not None
+    assert current.entry_block_reason(config, risk_multiplier=0.25) is None
+
+    short_plan = build_trade_plan(
+        "short", 100, 105, 987.5, 2, current, config, risk_multiplier=0.25
+    )
+    assert short_plan.risk_budget == pytest.approx(987.5 * 0.005 * 0.25)
+
+    with pytest.raises(RuntimeError):
+        build_trade_plan("long", 100, 95, 987.5, 2, current, config, risk_multiplier=1.0)
+
+
+def test_build_trade_plan_uses_stop_price_for_exit_costs_and_avoids_triple_slippage():
+    config = RiskConfig(
+        risk_fraction=0.01,
+        fee_rate_per_side=0.001,
+        slippage_rate_per_side=0.002,
+        funding_rate_buffer=0.0,
+    )
+    # Short: entry 100, stop 110 -> exit fee & slippage priced at stop_price (110).
+    plan_full = build_trade_plan(
+        "short", 100, 110, 1_000, 2, state(), config, include_entry_slippage=True
+    )
+    assert plan_full.estimated_fees == pytest.approx(plan_full.quantity * (100 + 110) * 0.001)
+    assert plan_full.estimated_slippage == pytest.approx(
+        plan_full.quantity * (100 + 110) * 0.002
+    )
+
+    # Recalculation with already-slipped entry_price skips duplicate entry slippage.
+    plan_recalc = build_trade_plan(
+        "short", 100, 110, 1_000, 2, state(), config, include_entry_slippage=False
+    )
+    assert plan_recalc.estimated_fees == pytest.approx(plan_recalc.quantity * (100 + 110) * 0.001)
+    assert plan_recalc.estimated_slippage == pytest.approx(plan_recalc.quantity * 110 * 0.002)
+    assert plan_recalc.quantity > plan_full.quantity
 
 
 ================================================================================
@@ -6042,10 +7596,20 @@ def test_time_stop_requires_elapsed_time_and_missing_reaction():
 FILE: tests/test_paper_data.py
 ================================================================================
 import csv
+from datetime import datetime, timezone
 import json
 
+import pytest
+
 from futures_paper import PaperState
-from paper_data import backup_all, backup_database, export_database, read_status
+from paper_data import (
+    backup_all,
+    backup_database,
+    clear_recovery_halt,
+    export_database,
+    is_status_stale,
+    read_status,
+)
 
 
 def populated_database(path):
@@ -6061,11 +7625,12 @@ def populated_database(path):
             "quantity": 1,
             "gross_pnl": 10,
             "fees": 0.1,
-            "net_pnl": 9.9,
+            "funding_pnl": -0.25,
+            "net_pnl": 9.65,
             "reason": "target",
         }
     )
-    state.data["balance"] = 1_009.9
+    state.data["balance"] = 1_009.65
     state.data["candle"] = 100
     state.save()
     return state
@@ -6077,7 +7642,7 @@ def test_status_and_backup_are_complete(tmp_path):
     status = read_status(source)
     assert status["events"] == 1
     assert status["closed_trades"] == 1
-    assert status["closed_net_pnl"] == 9.9
+    assert status["closed_net_pnl"] == pytest.approx(9.65)
 
     target = tmp_path / "backup.sqlite3"
     result = backup_database(source, target)
@@ -6087,7 +7652,7 @@ def test_status_and_backup_are_complete(tmp_path):
     state.lock.close()
 
 
-def test_export_contains_state_events_trades_and_manifest(tmp_path):
+def test_export_contains_state_events_trades_funding_pnl_and_manifest(tmp_path):
     source = tmp_path / "paper.sqlite3"
     state = populated_database(source)
     output = tmp_path / "export"
@@ -6099,28 +7664,97 @@ def test_export_contains_state_events_trades_and_manifest(tmp_path):
         "trades.csv",
         "funding.csv",
     }
-    assert json.loads((output / "state.json").read_text())["balance"] == 1_009.9
+    assert json.loads((output / "state.json").read_text())["balance"] == pytest.approx(1_009.65)
     with (output / "trades.csv").open(newline="") as handle:
         trades = list(csv.DictReader(handle))
-    assert trades[0]["net_pnl"] == "9.9"
+    assert trades[0]["net_pnl"] == "9.65"
+    assert trades[0]["funding_pnl"] == "-0.25"
     state.db.close()
     state.lock.close()
 
 
-def test_backup_all_snapshots_every_symbol(tmp_path):
+def test_backup_all_snapshots_every_symbol_and_prunes_safely(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
+    backups = tmp_path / "backups"
+    backups.mkdir()
+
+    # Eligible old backup (valid timestamp format + manifest.json) -> MUST be pruned.
+    old_valid = backups / "20260101T000000Z"
+    old_valid.mkdir()
+    (old_valid / "manifest.json").write_text("{}", encoding="utf-8")
+
+    # Old timestamped folder WITHOUT manifest.json -> MUST NOT be pruned.
+    old_no_manifest = backups / "20260102T000000Z"
+    old_no_manifest.mkdir()
+
+    # Non-timestamp folder WITH manifest.json -> MUST NOT be pruned.
+    unrelated = backups / "manual-archive"
+    unrelated.mkdir()
+    (unrelated / "manifest.json").write_text("{}", encoding="utf-8")
+
+    # Recent backup within keep_days -> MUST NOT be pruned.
+    recent_valid = backups / "20260320T000000Z"
+    recent_valid.mkdir()
+    (recent_valid / "manifest.json").write_text("{}", encoding="utf-8")
+
     states = [
         populated_database(data / "btc.sqlite3"),
         populated_database(data / "eth.sqlite3"),
     ]
-    target, manifest = backup_all(data, tmp_path / "backups")
-    assert len(manifest["backups"]) == 2
-    assert (target / "btc.sqlite3").is_file()
-    assert (target / "eth.sqlite3").is_file()
-    for state in states:
-        state.db.close()
-        state.lock.close()
+    try:
+        now = datetime(2026, 4, 1, 0, 0, 0, tzinfo=timezone.utc)
+        target, manifest = backup_all(data, backups, keep_days=30, now=now)
+        assert len(manifest["backups"]) == 2
+        assert (target / "btc.sqlite3").is_file()
+        assert (target / "eth.sqlite3").is_file()
+        assert not old_valid.exists()
+        assert old_no_manifest.exists()
+        assert unrelated.exists()
+        assert recent_valid.exists()
+        assert manifest.get("pruned") == ["20260101T000000Z"]
+    finally:
+        for state in states:
+            state.db.close()
+            state.lock.close()
+
+
+def test_clear_recovery_halt_and_lock_protection(tmp_path):
+    source = tmp_path / "paper.sqlite3"
+    state = populated_database(source)
+    state.data["recovery_halt"] = True
+    state.save()
+
+    # While live bot holds the lock, clear_recovery_halt must refuse.
+    with pytest.raises(RuntimeError):
+        clear_recovery_halt(source)
+
+    state.db.close()
+    state.lock.close()
+
+    result = clear_recovery_halt(source)
+    assert result["previous_recovery_halt"] is True
+    assert result["recovery_halt"] is False
+
+    # Re-open and verify cleared.
+    reopened = PaperState(source, ["BTC/USDT:USDT"], 1_000)
+    try:
+        assert reopened.data["recovery_halt"] is False
+    finally:
+        reopened.db.close()
+        reopened.lock.close()
+
+
+def test_status_fifteen_minute_boundary_non_stale():
+    candle_open_ms = 1_700_000_000_000
+    # At open + 1800s (15m after candle close at open + 900s): age since close is 900s <= 1800s.
+    assert is_status_stale(
+        candle_open_ms, 1800, now_seconds=1_700_000_000 + 1_800
+    ) is False
+    # Strictly past close + 1800s (open + 2701s): stale.
+    assert is_status_stale(
+        candle_open_ms, 1800, now_seconds=1_700_000_000 + 2_701
+    ) is True
 
 
 ================================================================================
@@ -6211,7 +7845,10 @@ def test_breakeven_stop_survives_restart(tmp_path):
 
 @pytest.mark.parametrize('rate', [.001, -.001])
 def test_funding_cashflow_once_and_export(tmp_path, rate):
-    exchange, state = entered(tmp_path)
+    exchange = Exchange()
+    # Align entry close to 07:45 UTC so the next 15m candle crosses the 08:00 UTC 8h funding slot.
+    exchange.trigger = [[c[0] + 9 * 900_000, *c[1:]] for c in exchange.trigger]
+    exchange, state = entered(tmp_path, exchange)
     balance = state.data['balance']
     quantity = state.data['position']['quantity']
     stamp = advance(exchange)
@@ -6227,7 +7864,9 @@ def test_funding_cashflow_once_and_export(tmp_path, rate):
 
 
 def test_funding_failure_rolls_back_candle_and_cash(tmp_path, monkeypatch):
-    exchange, state = entered(tmp_path)
+    exchange = Exchange()
+    exchange.trigger = [[c[0] + 9 * 900_000, *c[1:]] for c in exchange.trigger]
+    exchange, state = entered(tmp_path, exchange)
     before = json.dumps(state.data, sort_keys=True)
     advance(exchange)
     def fail(*a, **kw):
@@ -6387,7 +8026,7 @@ def test_spot_dust_allows_next_buy_and_never_negative(tmp_path, monkeypatch):
 def test_spot_inconclusive_fill_keeps_pending(tmp_path, order):
     state = bot.State(tmp_path / 'spot.db', ['live'], 100)
     exchange = SpotExchange()
-    exchange.create_order = lambda *a: order
+    exchange.create_market_buy_order_with_cost = lambda *a, **kw: order
     with pytest.raises(RuntimeError, match='conclusively'):
         bot.step(exchange, state, spot_args(True))
     assert state.data['pending']
@@ -6435,7 +8074,7 @@ def test_gap_beyond_available_history_persists_warning(tmp_path):
     exchange, state = entered(tmp_path)
     for candle in exchange.trigger:
         candle[0] += 2000 * 900_000
-    with pytest.raises(ccxt.NetworkError, match='history'):
+    with pytest.raises(RuntimeError, match='history'):
         run(exchange, state)
     assert state.data['recovery_halt']
     assert state.db.execute("SELECT COUNT(*) FROM events WHERE event='gap_warning'").fetchone()[0] == 1
@@ -6458,7 +8097,9 @@ def test_corrupt_database_error_is_sanitized(tmp_path):
 ================================================================================
 FILE: tests/test_runner_and_launcher.py
 ================================================================================
+import json
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -6466,7 +8107,7 @@ from fastapi import HTTPException
 import pytest
 
 import launcher
-from paper_runner import BASE_DIR, PaperRunnerManager
+from paper_runner import BASE_DIR, PaperRunnerManager, _build_child_env
 import web_app
 
 
@@ -6478,6 +8119,19 @@ def _sleep_command(symbol, _pair, _db_path):
     ]
 
 
+def _slow_stop_command(symbol, _pair, _db_path):
+    return [
+        sys.executable,
+        "-c",
+        (
+            "import signal, time; "
+            "signal.signal(signal.SIGTERM, lambda *_: None); "
+            f"print('slow {symbol}', flush=True); "
+            "time.sleep(0.6)"
+        ),
+    ]
+
+
 def _failing_command(symbol, _pair, _db_path):
     return [
         sys.executable,
@@ -6486,8 +8140,36 @@ def _failing_command(symbol, _pair, _db_path):
     ]
 
 
-def _fake_request(host="127.0.0.1"):
-    return SimpleNamespace(client=SimpleNamespace(host=host))
+class _CaseInsensitiveHeaders(dict):
+    def get(self, key, default=None):
+        target = key.lower()
+        for k, v in self.items():
+            if k.lower() == target:
+                return v
+        return default
+
+
+def _fake_request(
+    host="127.0.0.1",
+    *,
+    headers=None,
+    scheme="http",
+):
+    default_headers = {
+        "host": "127.0.0.1:8080",
+        "origin": "http://127.0.0.1:8080",
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+        "x-coinpilot-token": web_app.RUNNER_CONTROL_TOKEN,
+    }
+    if headers is not None:
+        default_headers.update(headers)
+    cleaned = {k: v for k, v in default_headers.items() if v is not None}
+    return SimpleNamespace(
+        client=SimpleNamespace(host=host),
+        headers=_CaseInsensitiveHeaders(cleaned),
+        url=SimpleNamespace(scheme=scheme),
+    )
 
 
 def test_runner_manager_lifecycle_and_partial_stop(tmp_path):
@@ -6565,6 +8247,67 @@ def test_runner_manager_validation_and_disabled_mode(tmp_path):
         enabled.start(["DOGE"])
 
 
+def test_child_env_whitelist_strips_secrets():
+    env = _build_child_env(
+        {
+            "PATH": "/usr/bin",
+            "HTTPS_PROXY": "http://proxy.local:8080",
+            "BINANCE_API_KEY": "super-secret-key",
+            "BINANCE_API_SECRET": "super-secret-value",
+            "RANDOM_SECRET": "nope",
+        }
+    )
+    assert env["PATH"] == "/usr/bin"
+    assert env["HTTPS_PROXY"] == "http://proxy.local:8080"
+    assert env["PYTHONUNBUFFERED"] == "1"
+    assert "BINANCE_API_KEY" not in env
+    assert "BINANCE_API_SECRET" not in env
+    assert "RANDOM_SECRET" not in env
+
+
+def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
+    manager = PaperRunnerManager(
+        lambda: tmp_path / "data",
+        command_builder=_slow_stop_command,
+    )
+    errors = []
+    try:
+        manager.start(["BTC"])
+        status_durations = []
+
+        def _stop_worker():
+            try:
+                manager.stop(["BTC"])
+            except Exception as err:
+                errors.append(err)
+
+        def _start_worker():
+            try:
+                time.sleep(0.05)
+                manager.start(["BTC"])
+            except Exception as err:
+                errors.append(err)
+
+        t_stop = threading.Thread(target=_stop_worker)
+        t_start = threading.Thread(target=_start_worker)
+        t_stop.start()
+        t_start.start()
+
+        # status() must remain non-blocking while stop() is waiting on the child process.
+        time.sleep(0.08)
+        t0 = time.monotonic()
+        snap = manager.status()
+        status_durations.append(time.monotonic() - t0)
+        assert "workers" in snap
+
+        t_stop.join(timeout=10.0)
+        t_start.join(timeout=10.0)
+        assert not errors
+        assert status_durations[0] < 0.2
+    finally:
+        manager.stop_all()
+
+
 def test_web_app_runner_endpoints_and_security_guards(tmp_path, monkeypatch):
     manager = PaperRunnerManager(
         lambda: tmp_path / "data",
@@ -6575,6 +8318,8 @@ def test_web_app_runner_endpoints_and_security_guards(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("PAPER_RUNNER_ENABLED", "true")
 
+    assert "testclient" not in web_app.LOOPBACK_HOSTS
+
     try:
         # Remote IP must be blocked even when runner is enabled.
         with pytest.raises(HTTPException) as remote_err:
@@ -6583,6 +8328,82 @@ def test_web_app_runner_endpoints_and_security_guards(tmp_path, monkeypatch):
                 web_app.RunnerControlRequest(symbols=["BTC"]),
             )
         assert remote_err.value.status_code == 403
+
+        # testclient must NOT be accepted in production LOOPBACK_HOSTS.
+        with pytest.raises(HTTPException) as tc_err:
+            web_app.runner_start_api(
+                _fake_request("testclient"),
+                web_app.RunnerControlRequest(symbols=["BTC"]),
+            )
+        assert tc_err.value.status_code == 403
+
+        # DNS Rebinding / bad Host header must be 403.
+        for bad_host in ("evil.com:8080", "127.0.0.1.evil.com", "localhost@evil.com", None):
+            with pytest.raises(HTTPException) as host_err:
+                web_app.runner_start_api(
+                    _fake_request("127.0.0.1", headers={"host": bad_host}),
+                    web_app.RunnerControlRequest(symbols=["BTC"]),
+                )
+            assert host_err.value.status_code == 403
+
+        # X-Forwarded-* and Forwarded headers must be 403 on all /api/runner/* endpoints.
+        for proxy_headers in (
+            {"x-forwarded-for": "127.0.0.1"},
+            {"x-forwarded-host": "evil.com"},
+            {"forwarded": "for=127.0.0.1"},
+        ):
+            with pytest.raises(HTTPException) as fwd_start:
+                web_app.runner_start_api(
+                    _fake_request("127.0.0.1", headers=proxy_headers),
+                    web_app.RunnerControlRequest(symbols=["BTC"]),
+                )
+            assert fwd_start.value.status_code == 403
+            with pytest.raises(HTTPException) as fwd_status:
+                web_app.runner_status_api(
+                    _fake_request("127.0.0.1", headers=proxy_headers)
+                )
+            assert fwd_status.value.status_code == 403
+
+        # Missing/wrong CSRF token must be 403.
+        for bad_token in (None, "", "wrong-token"):
+            with pytest.raises(HTTPException) as csrf_err:
+                web_app.runner_start_api(
+                    _fake_request("127.0.0.1", headers={"x-coinpilot-token": bad_token}),
+                    web_app.RunnerControlRequest(symbols=["BTC"]),
+                )
+            assert csrf_err.value.status_code == 403
+
+        # Wrong Content-Type must be 403.
+        with pytest.raises(HTTPException) as ct_err:
+            web_app.runner_start_api(
+                _fake_request("127.0.0.1", headers={"content-type": "text/plain"}),
+                web_app.RunnerControlRequest(symbols=["BTC"]),
+            )
+        assert ct_err.value.status_code == 403
+
+        # Cross-site Origin / Sec-Fetch-Site must be 403.
+        for bad_origin_headers in (
+            {"origin": "http://evil.com"},
+            {"origin": "http://127.0.0.1:9999"},
+            {"origin": "http://localhost:8080"},
+            {"sec-fetch-site": "cross-site"},
+            {"origin": None, "sec-fetch-site": None},
+        ):
+            with pytest.raises(HTTPException) as origin_err:
+                web_app.runner_start_api(
+                    _fake_request("127.0.0.1", headers=bad_origin_headers),
+                    web_app.RunnerControlRequest(symbols=["BTC"]),
+                )
+            assert origin_err.value.status_code == 403
+
+        # IPv6 Host [::1]:8080 with matching Origin is allowed.
+        ipv6_status = web_app.runner_status_api(
+            _fake_request(
+                "::1",
+                headers={"host": "[::1]:8080", "origin": "http://[::1]:8080"},
+            )
+        )
+        assert ipv6_status.status_code == 200
 
         # Invalid symbol returns HTTP 400.
         with pytest.raises(HTTPException) as bad_sym:
@@ -6599,6 +8420,7 @@ def test_web_app_runner_endpoints_and_security_guards(tmp_path, monkeypatch):
         )
         assert start_resp.status_code == 200
         dashboard = web_app.build_dashboard(tmp_path / "data")
+        assert dashboard["control_token"] == web_app.RUNNER_CONTROL_TOKEN
         assert dashboard["runner"]["running"] is True
         assert dashboard["runner"]["running_symbols"] == ["BTC"]
 
@@ -6606,6 +8428,9 @@ def test_web_app_runner_endpoints_and_security_guards(tmp_path, monkeypatch):
         stop_resp = web_app.runner_stop_api(_fake_request("127.0.0.1"))
         assert stop_resp.status_code == 200
         assert web_app.build_dashboard(tmp_path / "data")["runner"]["running"] is False
+
+        # Health endpoint exposes coinpilot-lab service identifier.
+        assert web_app.health()["service"] == "coinpilot-lab"
 
         # Read-only mode blocks start with 403.
         monkeypatch.setenv("PAPER_RUNNER_ENABLED", "false")
@@ -6634,8 +8459,9 @@ def test_launcher_reuses_existing_server_or_starts_uvicorn(tmp_path, monkeypatch
     assert opened_urls == ["http://127.0.0.1:18080"]
     assert uvicorn_calls == []
 
-    # Case 2: Fresh launch -> configures env and runs uvicorn.
+    # Case 2: Fresh launch -> preserves pre-set PAPER_RUNNER_ENABLED via setdefault.
     opened_urls.clear()
+    monkeypatch.setenv("PAPER_RUNNER_ENABLED", "false")
     monkeypatch.setattr(launcher, "is_server_running", lambda *a, **kw: False)
     rc = launcher.main(
         ["--port", "18081", "--data-dir", str(tmp_path / "d2"), "--no-browser"]
@@ -6643,11 +8469,44 @@ def test_launcher_reuses_existing_server_or_starts_uvicorn(tmp_path, monkeypatch
     assert rc == 0
     assert len(uvicorn_calls) == 1
     assert (tmp_path / "d2").is_dir()
+    assert web_app._runner_enabled() is False
+
+
+def test_launcher_is_server_running_checks_service_identifier(monkeypatch):
+    class _FakeResp:
+        def __init__(self, body):
+            self.status = 200
+            self._body = json.dumps(body).encode("utf-8")
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        launcher.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: _FakeResp({"status": "ok"}),
+    )
+    assert launcher.is_server_running("http://127.0.0.1:8080") is False
+
+    monkeypatch.setattr(
+        launcher.urllib.request,
+        "urlopen",
+        lambda *_a, **_kw: _FakeResp({"status": "ok", "service": "coinpilot-lab"}),
+    )
+    assert launcher.is_server_running("http://127.0.0.1:8080") is True
 
 
 def test_one_click_launcher_scripts_exist():
-    assert (BASE_DIR / "start.bat").is_file()
-    assert (BASE_DIR / "start.command").is_file()
+    bat = (BASE_DIR / "start.bat").read_text(encoding="utf-8")
+    cmd = (BASE_DIR / "start.command").read_text(encoding="utf-8")
+    assert ".installed" in bat and "portalocker" in bat
+    assert ".installed" in cmd and "portalocker" in cmd
     assert (BASE_DIR / "launcher.py").is_file()
 
 
@@ -6756,7 +8615,8 @@ def test_dashboard_reads_live_database_without_mutating_it(tmp_path):
     state = make_database(path)
     before = path.read_bytes()
 
-    result = read_dashboard_database(path, now_seconds=1_700_000_600)
+    # Candle opened at 1_700_000_000_000 closes at +900s (1_700_000_900).
+    result = read_dashboard_database(path, now_seconds=1_700_001_500)
 
     assert result["symbol"] == "BTC"
     assert result["closed_net_pnl"] == 9.5
@@ -6768,6 +8628,7 @@ def test_dashboard_reads_live_database_without_mutating_it(tmp_path):
     assert result["recent_events"][0]["reason"] == "waiting for turn"
     assert result["recent_events"][0]["payload"]["price"] == 35_000
     assert result["recent_trades"][0]["reason"] == "target"
+    assert "funding_pnl" in result["recent_trades"][0]
     assert path.read_bytes() == before
     state.db.close()
     state.lock.close()
@@ -6788,7 +8649,7 @@ def test_dashboard_reads_actual_paper_step_database(tmp_path):
     )
 
     account = read_dashboard_database(
-        path, now_seconds=state.data["candle"] / 1000.0 + 120
+        path, now_seconds=state.data["candle"] / 1000.0 + 900 + 120
     )
     assert account["symbol"] == "BTC"
     assert account["regime"] == "bull"
@@ -6838,8 +8699,9 @@ def test_dashboard_calculates_metrics_mdd_and_equity_curve(tmp_path):
     state.data["candle"] = 1_700_000_300_000
     state.save()
 
+    # Stale once >= 1800s elapsed after candle close (open + 900s).
     result = read_dashboard_database(
-        path, now_seconds=1_700_000_300 + 2_000
+        path, now_seconds=1_700_000_300 + 900 + 2_000
     )
     assert result["initial_capital"] == pytest.approx(1_000.0)
     assert result["return_pct"] == pytest.approx(10.0)
@@ -6861,6 +8723,182 @@ def test_dashboard_calculates_metrics_mdd_and_equity_curve(tmp_path):
     state.lock.close()
 
 
+def test_special_char_uri_path_reads_cleanly(tmp_path):
+    special_dir = tmp_path / "dir #1 %20 ?test"
+    special_dir.mkdir(parents=True)
+    db_path = special_dir / "btc #1.sqlite3"
+    state = make_database(db_path)
+    try:
+        result = read_dashboard_database(
+            db_path, now_seconds=1_700_000_000 + 900 + 60
+        )
+        assert result["symbol"] == "BTC"
+        assert result["closed_trades"] == 1
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_fifteen_minute_boundary_is_not_stale(tmp_path):
+    path = tmp_path / "btc-boundary.sqlite3"
+    state = make_database(path)
+    try:
+        # Open = 1_700_000_000s, Close = +900s, Next candle close = +1800s.
+        # At open + 1800s (15m after candle close), age since close is 900s < 1800s -> non-stale.
+        result = read_dashboard_database(path, now_seconds=1_700_000_000 + 1_800)
+        assert result["is_stale"] is False
+        assert result["last_candle_age_seconds"] == pytest.approx(900.0)
+
+        # At close + 1800s (= open + 2700s), age is 1800s -> stale.
+        stale = read_dashboard_database(path, now_seconds=1_700_000_000 + 2_700)
+        assert stale["is_stale"] is True
+        assert stale["last_candle_age_seconds"] == pytest.approx(1_800.0)
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_all_tab_summary_mdd_uses_single_worst_account_and_funding_pnl(tmp_path):
+    btc_path = tmp_path / "btc-v1.sqlite3"
+    eth_path = tmp_path / "eth-v1.sqlite3"
+
+    # BTC: 1,000 capital, -200 loss -> 20% MDD, 200 USDT MDD
+    btc = PaperState(btc_path, ["BTC/USDT:USDT", 1_000, 2, 0.005, 3], 1_000)
+    btc.record_trade(
+        {
+            "opened_at": 100,
+            "closed_at": 1_700_000_000_000,
+            "side": "long",
+            "entry_price": 50_000.0,
+            "exit_price": 49_000.0,
+            "quantity": 0.2,
+            "gross_pnl": -198.0,
+            "fees": 1.0,
+            "funding_pnl": -1.0,
+            "net_pnl": -200.0,
+            "reason": "stop",
+        }
+    )
+    btc.data["balance"] = 800.0
+    btc.data["candle"] = 1_700_000_000_000
+    btc.save()
+
+    # ETH: 10,000 capital, -500 loss -> 5% MDD, 500 USDT MDD (larger $ amount, lower %)
+    eth = PaperState(eth_path, ["ETH/USDT:USDT", 10_000, 2, 0.005, 3], 10_000)
+    eth.record_trade(
+        {
+            "opened_at": 200,
+            "closed_at": 1_700_000_000_000,
+            "side": "short",
+            "entry_price": 2_000.0,
+            "exit_price": 2_100.0,
+            "quantity": 5.0,
+            "gross_pnl": -495.0,
+            "fees": 2.5,
+            "funding_pnl": -2.5,
+            "net_pnl": -500.0,
+            "reason": "stop",
+        }
+    )
+    eth.data["balance"] = 9_500.0
+    eth.data["candle"] = 1_700_000_000_000
+    eth.save()
+
+    try:
+        dashboard = build_dashboard(tmp_path)
+        worst = dashboard["summary"]["worst_drawdown"]
+        # Must keep BTC's (20%, 200) pair intact — never mix BTC's 20% with ETH's 500!
+        assert worst["symbol"] == "BTC"
+        assert worst["max_drawdown_pct"] == pytest.approx(20.0)
+        assert worst["max_drawdown_amount"] == pytest.approx(200.0)
+
+        btc_account = next(a for a in dashboard["accounts"] if a["symbol"] == "BTC")
+        assert btc_account["recent_trades"][0]["funding_pnl"] == pytest.approx(-1.0)
+    finally:
+        btc.db.close()
+        btc.lock.close()
+        eth.db.close()
+        eth.lock.close()
+
+
+def test_risk_summary_reflects_recovery_halt_bankrupt_and_marked_equity(tmp_path):
+    path = tmp_path / "sol-v1.sqlite3"
+    state = PaperState(path, ["SOL/USDT:USDT", 1_000, 2, 0.005, 3], 1_000)
+    state.data["candle"] = 1_700_000_000_000
+    state.data["recovery_halt"] = True
+    state.data["daily"] = {
+        "session_id": "2026-01-01",
+        "session_start_equity": 1_000.0,
+        "gross_realized_pnl": -20.0,
+        "fees_paid": 1.0,
+        "funding_pnl": 0.0,
+        "marked_equity_pnl": -5.0,
+        "trade_count": 1,
+        "consecutive_losses": 1,
+        "halted": False,
+        "halt_reason": None,
+    }
+    state.save()
+    try:
+        res = read_dashboard_database(path, now_seconds=1_700_000_900 + 60)
+        risk = res["risk_summary"]
+        assert risk["halted"] is True
+        assert risk["recovery_halt"] is True
+        assert risk["daily_loss_used"] == pytest.approx(5.0)
+
+        state.data["bankrupt"] = True
+        state.save()
+        res_bankrupt = read_dashboard_database(path, now_seconds=1_700_000_900 + 60)
+        assert res_bankrupt["risk_summary"]["halted"] is True
+        assert res_bankrupt["risk_summary"]["bankrupt"] is True
+        assert res_bankrupt["risk_summary"]["halt_reason"] == "account insolvent"
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_equity_curve_downsampling_preserves_peak_and_trough(tmp_path):
+    path = tmp_path / "many-trades.sqlite3"
+    state = PaperState(path, ["BTC/USDT:USDT", 1_000, 2, 0.005, 3], 1_000)
+    equity = 1_000.0
+    max_eq = equity
+    min_eq = equity
+    for i in range(1, 501):
+        pnl = 150.0 if i == 123 else (-350.0 if i == 321 else (1.0 if i % 2 == 0 else -0.5))
+        equity += pnl
+        max_eq = max(max_eq, equity)
+        min_eq = min(min_eq, equity)
+        state.record_trade(
+            {
+                "opened_at": i * 1000,
+                "closed_at": i * 1000 + 500,
+                "side": "long",
+                "entry_price": 100.0,
+                "exit_price": 100.0 + pnl,
+                "quantity": 1.0,
+                "gross_pnl": pnl,
+                "fees": 0.0,
+                "net_pnl": pnl,
+                "reason": "test",
+            }
+        )
+    state.data["balance"] = equity
+    state.data["candle"] = 500_500
+    state.save()
+    try:
+        res = read_dashboard_database(path, now_seconds=1_000_000)
+        curve = res["equity_curve"]
+        assert len(curve) <= 200
+        equities = [p["equity"] for p in curve]
+        assert equities[0] == pytest.approx(1_000.0)
+        assert equities[-1] == pytest.approx(equity)
+        assert max(equities) == pytest.approx(max_eq)
+        assert min(equities) == pytest.approx(min_eq)
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
 def test_calc_risk_handler_long_short_and_invalid_stop():
     long_res = calculate_risk(
         RiskCalcRequest(
@@ -6879,6 +8917,7 @@ def test_calc_risk_handler_long_short_and_invalid_stop():
     assert long_res["risk_budget"] == pytest.approx(5.0)
     assert long_res["quantity"] > 0
     assert long_res["total_planned_loss"] <= long_res["risk_budget"] + 1e-9
+    assert long_res["take_profit_basis"] == "price_distance_excluding_costs"
     assert long_res["take_profit_1r"] == pytest.approx(51_000.0)
     assert long_res["take_profit_2r"] == pytest.approx(52_000.0)
     assert long_res["take_profit_3r"] == pytest.approx(53_000.0)
@@ -6921,6 +8960,49 @@ def test_calc_risk_handler_long_short_and_invalid_stop():
         )
     assert short_err.value.status_code == 400
 
+    # Leverage above 2x must be rejected.
+    with pytest.raises(HTTPException) as lev_err:
+        calculate_risk(
+            RiskCalcRequest(
+                side="long",
+                equity=1_000.0,
+                leverage=3.0,
+                entry_price=50_000.0,
+                stop_price=49_000.0,
+            )
+        )
+    assert lev_err.value.status_code == 400
+
+    # Stop too close to liquidation at 2x must fail validate_liquidation_buffer.
+    with pytest.raises(HTTPException) as liq_err:
+        calculate_risk(
+            RiskCalcRequest(
+                side="long",
+                equity=1_000.0,
+                risk_pct=50.0,
+                leverage=2.0,
+                entry_price=100.0,
+                stop_price=50.2,
+            )
+        )
+    assert liq_err.value.status_code == 400
+
+    # required_margin + entry_fee > equity must be rejected (e.g. tight stop with high fee).
+    with pytest.raises(HTTPException) as margin_err:
+        calculate_risk(
+            RiskCalcRequest(
+                side="long",
+                equity=1_000.0,
+                risk_pct=20.0,
+                leverage=2.0,
+                entry_price=100.0,
+                stop_price=99.9,
+                fee_pct=1.0,
+                slippage_pct=0.0,
+            )
+        )
+    assert margin_err.value.status_code == 400
+
 
 def test_dashboard_isolates_a_broken_database(tmp_path, caplog):
     state = make_database(tmp_path / "btc-v1.sqlite3")
@@ -6946,6 +9028,9 @@ def test_openapi_disabled_and_static_assets_exist():
     assert (STATIC_DIRECTORY / "index.html").is_file()
     assert (STATIC_DIRECTORY / "styles.css").is_file()
     assert (STATIC_DIRECTORY / "app.js").is_file()
+    html = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
+    assert 'max="2"' in html
+    assert "1~2x" in html
 
 
 ================================================================================
@@ -6982,6 +9067,7 @@ id_rsa*
 backups/
 exports/
 data/
+
 
 
 ================================================================================
@@ -7048,7 +9134,7 @@ services:
     command:
       - sh
       - -c
-      - "chown ${PAPER_UID:-1000}:${PAPER_GID:-1000} /data /backups"
+      - "chown -R ${PAPER_UID:-1000}:${PAPER_GID:-1000} /data /backups"
     volumes:
       - paper-data:/data
       - ./backups:/backups
@@ -7233,4 +9319,3 @@ ccxt==4.5.87
 portalocker==3.2.0
 fastapi==0.162.5
 uvicorn==0.54.0
-

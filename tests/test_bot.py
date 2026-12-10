@@ -179,15 +179,34 @@ def test_offline_ccxt_binance_market_buy_with_cost_payload():
             }
         ]
     )
-    # Market buy with cost sends quoteOrderQty (not base quantity) without createMarketBuyOrderRequiresPrice=False.
-    buy_req = ex.create_order_request(
+    captured = []
+
+    def fake_request(path, api='public', method='GET', params=None, headers=None, body=None, config=None):
+        captured.append((path, api, method, dict(params or {})))
+        return {
+            'symbol': 'BTCUSDT',
+            'orderId': 1,
+            'clientOrderId': (params or {}).get('newClientOrderId', ''),
+            'status': 'FILLED',
+            'executedQty': '0.5',
+            'cummulativeQuoteQty': '10',
+            'fills': [],
+        }
+
+    ex.request = fake_request
+
+    # Actual create_market_buy_order_with_cost method path sends quoteOrderQty (not base quantity).
+    order = ex.create_market_buy_order_with_cost(
         'BTC/USDT',
-        'market',
-        'buy',
         10.0,
-        None,
-        {'cost': 10.0, 'newClientOrderId': 'spotbot-test-buy'},
+        {'newClientOrderId': 'spotbot-test-buy'},
     )
+    assert order['status'] == 'closed'
+    assert len(captured) == 1
+    path, api, method, buy_req = captured[0]
+    assert path == 'order'
+    assert api in ('private', ['private'])
+    assert method == 'POST'
     assert buy_req['symbol'] == 'BTCUSDT'
     assert buy_req['side'] == 'BUY'
     assert buy_req['type'] == 'MARKET'
@@ -207,6 +226,80 @@ def test_offline_ccxt_binance_market_buy_with_cost_payload():
     assert sell_req['side'] == 'SELL'
     assert sell_req['quantity'] == '0.001'
     assert 'quoteOrderQty' not in sell_req
+
+
+def test_main_skips_stale_network_error_without_crashing(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    import bot
+
+    handlers = {}
+    clock = [0.0]
+
+    def fake_signal(signum, handler):
+        handlers[signum] = handler
+
+    def fake_monotonic():
+        return clock[0]
+
+    def fake_sleep(seconds):
+        clock[0] += max(seconds, 1.0)
+
+    class StaleThenFreshSpotExchange(Exchange):
+        def __init__(self, _config):
+            super().__init__(now_offset_ms=5 * TF_1M)
+            self.session = SimpleNamespace(trust_env=False)
+            self.timeframes = {'1m': '1m'}
+            self.fetch_calls = 0
+
+        def load_markets(self):
+            return {}
+
+        def market(self, symbol):
+            info = super().market(symbol)
+            info.update({'spot': True, 'active': True})
+            return info
+
+        def fetch_ohlcv(self, *a, **kw):
+            self.fetch_calls += 1
+            if self.fetch_calls == 1:
+                self.now_offset_ms = 5 * TF_1M  # Stale -> raises NetworkError('Stale ...')
+            else:
+                self.now_offset_ms = 30_000  # Fresh -> processes buy and requests stop
+                handlers[bot._sig_module.SIGINT](bot._sig_module.SIGINT, None)
+            return super().fetch_ohlcv(*a, **kw)
+
+        def close(self):
+            pass
+
+    state_path = tmp_path / 'main_skip.db'
+    monkeypatch.setattr(bot, 'SpotExchange', StaleThenFreshSpotExchange)
+    monkeypatch.setattr(bot._sig_module, 'signal', fake_signal)
+    monkeypatch.setattr(bot.time, 'monotonic', fake_monotonic)
+    monkeypatch.setattr(bot.time, 'sleep', fake_sleep)
+    monkeypatch.setattr(
+        sys,
+        'argv',
+        [
+            'bot.py',
+            '--symbol', 'BTC/USDT',
+            '--timeframe', '1m',
+            '--fast', '2',
+            '--slow', '3',
+            '--quote-amount', '10',
+            '--capital', '100',
+            '--interval', '1',
+            '--state', str(state_path),
+        ],
+    )
+
+    bot.main()
+    lines = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert any(
+        item.get('event') == 'network_skip' and item.get('reason') == 'NetworkError'
+        for item in lines
+    )
+    assert any(item.get('side') == 'buy' and item.get('mode') == 'paper' for item in lines)
 
 
 def test_state_isolation(tmp_path):

@@ -68,6 +68,9 @@ sudo tailscale serve --bg http://127.0.0.1:8080
 tailscale serve status
 ```
 
+Tailscale Serve 도메인으로 접속하려면 `/opt/coin-bot/.env`에 `ALLOWED_HOSTS=127.0.0.1,localhost,::1,<tailscale-hostname>`을 설정하고 `docker compose up -d dashboard`로 반영한다.
+허용 목록에 없는 `Host` 헤더는 전역 HTTP 403으로 차단되며, 허용된 외부 도메인 접속에서도 `control_token`은 발급되지 않는다.
+
 대시보드는 읽기 전용이지만 거래 내역이 포함된다. 인증과 HTTPS 없이 공인 IP의 8080 포트를 열지 않는다.
 
 상태 확인:

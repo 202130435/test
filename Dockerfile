@@ -18,7 +18,19 @@ RUN --mount=type=secret,id=proxy_ca \
     && mkdir -p /data /backups \
     && chown -R paperbot:paperbot /app /data /backups
 
-COPY --chown=paperbot:paperbot *.py ./
+COPY --chown=paperbot:paperbot \
+    connectivity.py \
+    futures_paper.py \
+    futures_risk.py \
+    futures_strategy.py \
+    futures_system.py \
+    market_evidence.py \
+    paper_data.py \
+    paper_runner.py \
+    state_resources.py \
+    trade_checklist.py \
+    web_app.py \
+    ./
 COPY --chown=paperbot:paperbot static ./static
 
 USER paperbot

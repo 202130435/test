@@ -270,7 +270,21 @@ def main():
         identity = [args.live, args.symbol, args.timeframe, args.fast, args.slow, args.capital, args.quote_amount, args.fee]
         state = State(args.state, identity, args.capital)
         while not stop_requested:
-            step(exchange, state, args)
+            try:
+                step(exchange, state, args)
+            except (ccxt.NetworkError, ccxt.ExchangeNotAvailable) as error:
+                if state.data.get('pending'):
+                    raise
+                print(
+                    json.dumps(
+                        {'event': 'network_skip', 'reason': type(error).__name__},
+                        ensure_ascii=False,
+                        separators=(',', ':'),
+                    ),
+                    flush=True,
+                )
+                if args.once:
+                    raise
             if args.once or stop_requested:
                 break
             deadline = time.monotonic() + args.interval

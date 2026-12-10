@@ -220,14 +220,22 @@ class PaperState:
         )
 
 
-def public_read(method, *args, **kwargs):
+def public_read(method, *args, stop_check=None, **kwargs):
     for attempt in range(3):
         try:
             return method(*args, **kwargs)
         except (ccxt.NetworkError, ccxt.ExchangeNotAvailable):
-            if attempt == 2:
+            if attempt == 2 or (stop_check is not None and stop_check()):
                 raise
-            time.sleep(2 ** attempt)
+            delay = 2 ** attempt
+            if stop_check is None:
+                time.sleep(delay)
+            else:
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    if stop_check():
+                        raise
+                    time.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
 
 
 def _check_contiguous(candles, timeframe):
@@ -236,8 +244,10 @@ def _check_contiguous(candles, timeframe):
         raise ccxt.NetworkError(f'Non-contiguous {timeframe} candles')
 
 
-def closed_candles(exchange, symbol, timeframe, limit, *, contiguous_window=None):
-    candles = public_read(exchange.fetch_ohlcv, symbol, timeframe, limit=limit)
+def closed_candles(exchange, symbol, timeframe, limit, *, contiguous_window=None, stop_check=None):
+    candles = public_read(
+        exchange.fetch_ohlcv, symbol, timeframe, limit=limit, stop_check=stop_check
+    )
     now = exchange.milliseconds()
     candles = [c for c in candles if int(c[0]) + TF_MS[timeframe] <= now]
     if len(candles) < 2:
@@ -318,11 +328,11 @@ def automatic_assessment(
     )
 
 
-def open_interest_reviewed(exchange, symbol):
+def open_interest_reviewed(exchange, symbol, stop_check=None):
     if not exchange.has.get("fetchOpenInterest"):
         return False, None
     try:
-        value = public_read(exchange.fetch_open_interest, symbol)
+        value = public_read(exchange.fetch_open_interest, symbol, stop_check=stop_check)
     except (ccxt.NetworkError, ccxt.ExchangeNotAvailable):
         return False, None
     amount = value.get("openInterestAmount")
@@ -389,7 +399,7 @@ def _process_candle(
     strategy_config,
     risk_config,
     assessment_builder=automatic_assessment,
-    *, daily, four_hour, trigger, allow_entry=True,
+    *, daily, four_hour, trigger, allow_entry=True, stop_check=None,
 ):
     stamp = int(trigger[-1][0])
     mark_price = float(trigger[-1][4])
@@ -424,9 +434,16 @@ def _process_candle(
         )
     )
     funding_delta = settle_funding(
-        exchange, state, args, trigger[-1], exit_at_open=(stop_crossed or liq_crossed)
+        exchange,
+        state,
+        args,
+        trigger[-1],
+        exit_at_open=(stop_crossed or liq_crossed),
+        stop_check=stop_check,
     )
     equity = current_equity(state.data, mark_price)
+    if equity <= 0:
+        state.data['bankrupt'] = True
     daily_state = replace(
         daily_state,
         marked_equity_pnl=equity - daily_state.session_start_equity,
@@ -434,7 +451,7 @@ def _process_candle(
     )
     position = _position(state.data)
     decision = decide(daily, four_hour, trigger, position, strategy_config)
-    if position.side != 'flat' and liq_crossed:
+    if position.side != 'flat' and (liq_crossed or equity <= 0):
         decision = replace(
             decision,
             action=Action.EXIT_LONG if position.side == 'long' else Action.EXIT_SHORT,
@@ -449,8 +466,11 @@ def _process_candle(
             stop = float(stored["stop_price"])
             base_exit = min(candle_open, stop) if side == "long" else max(candle_open, stop)
         elif decision.reasons == ('approximate liquidation crossed',):
-            liq = float(stored['liquidation_price'])
-            base_exit = min(candle_open, liq) if side == "long" else max(candle_open, liq)
+            if liq_crossed and stored.get('liquidation_price') is not None:
+                liq = float(stored['liquidation_price'])
+                base_exit = min(candle_open, liq) if side == "long" else max(candle_open, liq)
+            else:
+                base_exit = mark_price
         else:
             base_exit = mark_price
         exit_price = paper_fill(base_exit, side, False, args.slippage)
@@ -462,13 +482,14 @@ def _process_candle(
         gross_pnl = (exit_price - entry_price) * quantity * direction
         exit_fee = exit_price * quantity * args.fee
         total_fees = entry_fee + exit_fee
-        uncapped_net_pnl = gross_pnl - total_fees + trade_funding_pnl
         isolated_margin = entry_price * quantity / args.leverage
-        net_pnl = max(uncapped_net_pnl, -isolated_margin)
-        if net_pnl > uncapped_net_pnl:
-            # Cap single isolated position loss at its isolated margin and keep ledger exact.
-            gross_pnl = net_pnl + total_fees - trade_funding_pnl
-        balance_delta = net_pnl + entry_fee - trade_funding_pnl
+        raw_exit_pnl = gross_pnl - exit_fee
+        capped_exit_pnl = max(raw_exit_pnl, -isolated_margin)
+        if capped_exit_pnl > raw_exit_pnl:
+            # Cap only price loss + exit fee at isolated margin; never refund entry_fee or funding.
+            gross_pnl = capped_exit_pnl + exit_fee
+        net_pnl = gross_pnl - total_fees + trade_funding_pnl
+        balance_delta = capped_exit_pnl
         state.data["balance"] += balance_delta
         daily_state = replace(
             daily_state,
@@ -538,7 +559,9 @@ def _process_candle(
             _save_candle(state, daily_state, stamp, mark_price, risk_config)
             return
         side = "long" if decision.action == Action.ENTER_LONG else "short"
-        oi_reviewed, open_interest = open_interest_reviewed(exchange, args.symbol)
+        oi_reviewed, open_interest = open_interest_reviewed(
+            exchange, args.symbol, stop_check=stop_check
+        )
         assessment = assessment_builder(
             trigger,
             side,
@@ -555,6 +578,7 @@ def _process_candle(
             daily_state=daily_state,
             strategy_config=strategy_config,
             risk_config=risk_config,
+            decision=decision,
         )
         if result.ready:
             entry_price = paper_fill(mark_price, side, True, args.slippage)
@@ -665,7 +689,7 @@ def _funding_slot(timestamp_ms):
     return slot if abs(timestamp_ms - slot) <= FUNDING_JITTER_MS else timestamp_ms
 
 
-def settle_funding(exchange, state, args, candle, exit_at_open=False):
+def settle_funding(exchange, state, args, candle, exit_at_open=False, stop_check=None):
     stored = state.data['position']
     if not stored:
         return 0.0
@@ -681,6 +705,7 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
         return 0.0
     query_end = end + FUNDING_JITTER_MS
     total = 0.0
+    matched_slots = set()
     cursor = max(0, next_slot - FUNDING_JITTER_MS)
     while cursor <= query_end:
         rates = public_read(
@@ -689,6 +714,7 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
             since=cursor,
             limit=1000,
             params={'endTime': query_end},
+            stop_check=stop_check,
         )
         rates = sorted(
             (r for r in rates if cursor <= int(r['timestamp']) <= query_end),
@@ -699,6 +725,7 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
             slot = _funding_slot(ts)
             if not (after < slot <= end):
                 continue
+            matched_slots.add(slot)
             rate = float(item['fundingRate'])
             mark = float(item.get('markPrice') or (item.get('info') or {}).get('markPrice') or candle[1])
             if not math.isfinite(rate) or not math.isfinite(mark) or mark <= 0:
@@ -713,6 +740,12 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
         if len(rates) < 1000:
             break
         cursor = int(rates[-1]['timestamp']) + 1
+    last_expected_slot = (end // FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS
+    if (
+        last_expected_slot not in matched_slots
+        and 0 <= exchange.milliseconds() - last_expected_slot < 120_000
+    ):
+        raise ccxt.NetworkError("Funding history not yet published; retrying")
     state.data['balance'] += total
     stored['funding_pnl'] = stored.get('funding_pnl', 0.0) + total
     stored['funding_after'] = end
@@ -720,17 +753,25 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
 
 
 def paper_step(exchange, state, args, strategy_config, risk_config,
-               assessment_builder=automatic_assessment):
+               assessment_builder=automatic_assessment, *, stop_check=None):
     last = state.data['candle']
     # Lightweight 15m probe avoids fetching 1000 candles across 3 timeframes when no new candle closed.
-    probe = closed_candles(exchange, args.symbol, '15m', 5, contiguous_window=0)
+    probe = closed_candles(
+        exchange, args.symbol, '15m', 5, contiguous_window=0, stop_check=stop_check
+    )
     if int(probe[-1][0]) <= last:
         _emit(event='already_processed', candle=probe[-1][0])
         return
 
-    daily = closed_candles(exchange, args.symbol, '1d', 1000, contiguous_window=0)
-    four_hour = closed_candles(exchange, args.symbol, '4h', 1000, contiguous_window=0)
-    trigger = closed_candles(exchange, args.symbol, '15m', 1000, contiguous_window=0)
+    daily = closed_candles(
+        exchange, args.symbol, '1d', 1000, contiguous_window=0, stop_check=stop_check
+    )
+    four_hour = closed_candles(
+        exchange, args.symbol, '4h', 1000, contiguous_window=0, stop_check=stop_check
+    )
+    trigger = closed_candles(
+        exchange, args.symbol, '15m', 1000, contiguous_window=0, stop_check=stop_check
+    )
     pending = [i for i, c in enumerate(trigger) if c[0] > last]
     if not pending:
         _emit(event='already_processed', candle=trigger[-1][0])
@@ -744,9 +785,11 @@ def paper_step(exchange, state, args, strategy_config, risk_config,
     )
     regime_window = strategy_config.regime_slow + 1
 
+    gap_detected = False
     if not last:
         pending = [len(trigger) - 1]
     elif trigger[pending[0]][0] > last + TF_MS['15m']:
+        gap_detected = True
         state.data['recovery_halt'] = True
         _record_event(
             state,
@@ -757,18 +800,21 @@ def paper_step(exchange, state, args, strategy_config, risk_config,
             available_from=trigger[pending[0]][0],
         )
         state.save()
+        if state.data.get('position') is not None:
+            raise RuntimeError(
+                'Open position history gap detected; manual reconciliation required'
+            )
         if pending[0] < required - 1:
-            if state.data.get('position') is not None:
-                raise RuntimeError(
-                    'Open position history window exceeded; manual reconciliation required'
-                )
             pending = [i for i in pending if i >= required - 1]
             if not pending:
                 raise RuntimeError(
                     'Insufficient history window to recover after gap; manual intervention required'
                 )
 
-    trigger_window_start = max(0, pending[0] - (required - 1))
+    if gap_detected and state.data.get('position') is None:
+        trigger_window_start = pending[0]
+    else:
+        trigger_window_start = max(0, pending[0] - (required - 1))
     _check_contiguous(trigger[trigger_window_start:], '15m')
 
     for index in pending:
@@ -788,9 +834,19 @@ def paper_step(exchange, state, args, strategy_config, risk_config,
         _check_contiguous(h[-regime_window:], '4h')
         before = copy.deepcopy(state.data)
         try:
-            _process_candle(exchange, state, args, strategy_config, risk_config, assessment_builder,
-                            daily=d, four_hour=h, trigger=trigger[:index + 1],
-                            allow_entry=index == len(trigger) - 1)
+            _process_candle(
+                exchange,
+                state,
+                args,
+                strategy_config,
+                risk_config,
+                assessment_builder,
+                daily=d,
+                four_hour=h,
+                trigger=trigger[:index + 1],
+                allow_entry=index == len(trigger) - 1,
+                stop_check=stop_check,
+            )
         except BaseException:
             state.db.rollback()
             state.data = before
@@ -865,34 +921,14 @@ def main():
         }
     )
     exchange.session.trust_env = True
-    public_read(exchange.load_markets)
-    market = exchange.market(args.symbol)
-    if not market.get("contract") or market.get("linear") is False:
-        parser.error("An active linear futures market is required")
-    if market.get("active") is False:
-        parser.error("The futures market is inactive")
-    for timeframe in ("15m", "4h", "1d"):
-        if timeframe not in exchange.timeframes:
-            parser.error(f"Unsupported timeframe: {timeframe}")
-
-    identity = [
-        args.symbol,
-        args.capital,
-        args.leverage,
-        args.risk,
-        args.daily_loss_r,
-        args.fee,
-        args.slippage,
-        args.funding_buffer,
-        args.volume_multiplier,
-        args.allow_short,
-    ]
-    state = PaperState(args.state, identity, args.capital)
     stop_requested = False
 
     def _request_stop(_signum, _frame):
         nonlocal stop_requested
         stop_requested = True
+
+    def _stop_check():
+        return stop_requested
 
     signal.signal(signal.SIGINT, _request_stop)
     if hasattr(signal, "SIGTERM"):
@@ -917,22 +953,66 @@ def main():
             daemon=True,
         ).start()
 
+    state = None
     try:
+        try:
+            public_read(exchange.load_markets, stop_check=_stop_check)
+        except (ccxt.NetworkError, ccxt.ExchangeNotAvailable):
+            if stop_requested:
+                return
+            raise
+        market = exchange.market(args.symbol)
+        if not market.get("contract") or market.get("linear") is False:
+            parser.error("An active linear futures market is required")
+        if market.get("active") is False:
+            parser.error("The futures market is inactive")
+        for timeframe in ("15m", "4h", "1d"):
+            if timeframe not in exchange.timeframes:
+                parser.error(f"Unsupported timeframe: {timeframe}")
+
+        identity = [
+            args.symbol,
+            args.capital,
+            args.leverage,
+            args.risk,
+            args.daily_loss_r,
+            args.fee,
+            args.slippage,
+            args.funding_buffer,
+            args.volume_multiplier,
+            args.allow_short,
+        ]
+        state = PaperState(args.state, identity, args.capital)
         while not stop_requested:
             try:
-                paper_step(exchange, state, args, strategy_config, risk_config)
+                paper_step(
+                    exchange,
+                    state,
+                    args,
+                    strategy_config,
+                    risk_config,
+                    stop_check=_stop_check,
+                )
             except (ccxt.NetworkError, ccxt.ExchangeNotAvailable) as error:
                 _emit(event='network_skip', reason=type(error).__name__)
                 if args.once:
                     raise
+            except RuntimeError as error:
+                if not args.once and state.data.get('recovery_halt'):
+                    _emit(event='manual_reconciliation_halt', reason=str(error))
+                    while not stop_requested:
+                        time.sleep(0.2)
+                    break
+                raise
             if args.once or stop_requested:
                 break
             deadline = time.monotonic() + args.interval
             while not stop_requested and time.monotonic() < deadline:
                 time.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
     finally:
-        state.db.close()
-        state.lock.close()
+        if state is not None:
+            state.db.close()
+            state.lock.close()
 
 
 if __name__ == "__main__":

@@ -111,7 +111,7 @@ flowchart LR
 - 실행 중 DB 백업과 CSV·JSON 내보내기
 - 모바일 대응 통합 정적 웹 대시보드(`static/`), 성과 지표(수익률·승률·MDD·SVG 수익 곡선), 3R 일일 손실 게이지, 실전 1R 포지션 계산기(`POST /api/calc-risk`)
 - 원클릭 런처(`start.bat`, `start.command`, `launcher.py`) 및 웹 화면 내 `[▶ 시작 / ■ 중지]` 모의매매 제어
-- 자동 테스트 111개 (현재 브랜치 기준)
+- 자동 테스트 119개 (현재 브랜치 기준)
 
 ### 최근 작업 기록 — 2026-12-06 ~ 12-09
 
@@ -132,7 +132,7 @@ flowchart LR
    - **2단계 (선물 모의매매 · 리스크 · 스키마)**: `futures_paper.py` 고정 UTC+9(`KST`) 전환·15m 경량 선조회(`limit=5`)·필요 창 단위 연속성 검사·1,000봉 초과 갭 처리(보유 포지션 `RuntimeError` 중단·무포지션 안전 복구), 청산 우선 판정 및 단일 포지션 격리 증거금 손실 캡(`balance` 변화량 == `trades.net_pnl`), `settle_funding()` 8시간 경계 조건부 조회·`endTime +60_000` 버퍼·±60초 슬롯 판정 및 `record_closed_trade(..., funding_pnl=...)` 연동, `futures_risk.py` `entry_block_reason(config, risk_multiplier)` 축소 숏 허용·`stop_price` 기준 청산 비용·중복 진입 슬리피지 방지(`include_entry_slippage=False`), `automatic_assessment()` 직전 봉(`[:-1]`) ATR 적용, `trades` `UNIQUE(opened_at, closed_at)`·`idx_trades_closed_at` 및 기존 DB 트랜잭션 자동 마이그레이션.
    - **3단계 (대시보드 · 백업 · 계산기)**: ALL 탭 MDD를 동일 최악 계좌 `(종목명, %, 금액)` 쌍(독립 계좌 기준)으로 정합화, `equity_curve` 고점·저점 보존 다운샘플링 및 SVG `<circle>` 상한 적용, `_risk_summary()` `recovery_halt`/`bankrupt` 반영 및 `marked_equity_pnl` 단일 기준 통일, `POST /api/calc-risk` 증거금+진입수수료·`validate_liquidation_buffer()`·레버리지 `1~2x` 상한(`static/index.html` 동기화) 및 TP 비용 제외 기준 명시, `recent_trades`/`trades.csv` `funding_pnl` 포함, `paper_data.py` `backup-all --keep-days`(기본 30, 타임스탬프+`manifest.json` 안전 삭제)·`clear-recovery-halt`·봉 마감 시각(`+900_000`) 기준 stale 계산, `compose.yaml` `init-data` `chown -R` 복구.
    - **4단계 (현물 봇 `bot.py` 결함 수정)**: `createMarketBuyOrderRequiresPrice: False` 제거 및 시장가 매수 `create_market_buy_order_with_cost()` 적용, 봉 마감 시각 검증, SQLite WAL+`busy_timeout`, `SIGTERM` 핸들러 및 자원 정리, 제3통화(BNB 등) 수수료 추적, 현금 음수 방지 추가.
-   - **5단계 (회귀 테스트 및 문서 동기화)**: 1~4단계 전 항목 오프라인 회귀 테스트 추가(총 **111개 통과**, 실제 API/주문 0건) 및 `README.md`·`REMEDIATION.md`·`CoinPilot-Lab-Gemini-Review.txt` 동기화.
+   - **5단계 (회귀 테스트 및 문서 동기화)**: 1~4단계 및 2차 리뷰 잔여 결함 전 항목 오프라인 회귀 테스트 추가(총 **119개 통과**, 실제 API/주문 0건) 및 `README.md`·`STRATEGY.md`·`COURSE_SPEC.md` 동기화.
 
 ### 코드 검토 보완 — 2026-11-26
 
@@ -214,7 +214,7 @@ SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP와 �
 
 ### 현재 검증 상태와 다음 작업
 
-- 초기 테스트 51개에서 코드 검토 회귀 테스트를 추가해 현재 **80개**가 통과했습니다.
+- 초기 테스트 51개에서 코드 검토·보안 회귀 테스트를 추가해 현재 **119개**가 통과했습니다.
 - Python 문법 검사와 의존성 검사도 통과했습니다.
 - 현물 주문 경로는 구현됐지만 실제 계정에서 검증하지 않았습니다.
 - 선물 모의매매 실행기는 공개 USDT-M 시세로 가상 진입·청산·손익 기록까지 수행하지만 거래소 주문을 전송하지 않습니다.

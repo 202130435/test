@@ -51,10 +51,26 @@ DEFAULT_DAILY_LOSS_R = 3.0
 DEFAULT_MAX_DAILY_TRADES = 6
 DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
 FALSY_ENV = {"0", "false", "no", "off"}
+DEFAULT_ALLOWED_HOSTS = "127.0.0.1,localhost,::1"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 RUNNER_CONTROL_TOKEN = secrets.token_urlsafe(32)
 
 logger = logging.getLogger(__name__)
+
+
+def _allowed_hosts() -> frozenset[str]:
+    raw = os.environ.get("ALLOWED_HOSTS")
+    if raw is None or not raw.strip():
+        raw = DEFAULT_ALLOWED_HOSTS
+    hosts = set()
+    for item in raw.split(","):
+        candidate = item.strip().lower()
+        if not candidate:
+            continue
+        if candidate.startswith("[") and candidate.endswith("]"):
+            candidate = candidate[1:-1]
+        hosts.add(candidate)
+    return frozenset(hosts) or LOOPBACK_HOSTS
 
 
 def _active_data_directory():
@@ -712,9 +728,7 @@ def _require_local_runner_access(
         )
 
 
-@app.middleware("http")
-async def security_headers(request, call_next):
-    response = await call_next(request)
+def _apply_security_headers(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -730,6 +744,20 @@ async def security_headers(request, call_next):
         "frame-ancestors 'none'"
     )
     return response
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    parsed_host = _parse_host_header(request.headers.get("host"))
+    if parsed_host is None or parsed_host[0] not in _allowed_hosts():
+        return _apply_security_headers(
+            JSONResponse(
+                status_code=403,
+                content={"detail": "허용되지 않은 Host 헤더입니다."},
+            )
+        )
+    response = await call_next(request)
+    return _apply_security_headers(response)
 
 
 @app.get("/health")

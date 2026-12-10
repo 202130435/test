@@ -42,15 +42,17 @@ def plan_entry(
     position: Position = Position(),
     strategy_config: StrategyConfig = StrategyConfig(),
     risk_config: RiskConfig = RiskConfig(),
+    decision: Decision | None = None,
 ) -> EntryPlanResult:
     """Return an entry plan only after strategy, checklist and risk approval."""
-    decision = decide(
-        daily=daily,
-        four_hour=four_hour,
-        trigger_candles=trigger_candles,
-        position=position,
-        config=strategy_config,
-    )
+    if decision is None:
+        decision = decide(
+            daily=daily,
+            four_hour=four_hour,
+            trigger_candles=trigger_candles,
+            position=position,
+            config=strategy_config,
+        )
     entry_actions = {Action.ENTER_LONG: "long", Action.ENTER_SHORT: "short"}
     side = entry_actions.get(decision.action)
     if side is None:

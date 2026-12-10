@@ -373,6 +373,8 @@ function renderRunner(runner) {
   const workers = Object.values(runner.workers || {});
   const errored = workers.filter((w) => w.state === "error");
   const runningSymbols = runner.running_symbols || [];
+  const canControl = Boolean(uiState.controlToken);
+  const localOnlyNotice = "로컬(127.0.0.1) 직접 접속 시에만 실행 제어 가능";
 
   dot.classList.toggle("running", Boolean(runner.running));
   dot.classList.toggle("error", !runner.running && errored.length > 0);
@@ -386,13 +388,16 @@ function renderRunner(runner) {
     sub.textContent = stateParts.join(" · ");
   } else {
     title.textContent = "모의매매 대기 중";
-    sub.textContent = "종목을 선택하고 [▶ 시작]을 누르면 백그라운드 수집이 시작됩니다.";
+    sub.textContent = canControl
+      ? "종목을 선택하고 [▶ 시작]을 누르면 백그라운드 수집이 시작됩니다."
+      : localOnlyNotice;
   }
 
-  startBtn.disabled = uiState.runnerBusy;
-  stopBtn.disabled = uiState.runnerBusy || !runner.running;
+  startBtn.disabled = uiState.runnerBusy || !canControl;
+  stopBtn.disabled = uiState.runnerBusy || !canControl || !runner.running;
 
   const errorMessages = [];
+  if (!canControl && runner.running) errorMessages.push(localOnlyNotice);
   if (uiState.runnerMessage) errorMessages.push(uiState.runnerMessage);
   for (const w of errored) {
     if (w.last_log) errorMessages.push(`${w.symbol}: ${w.last_log}`);

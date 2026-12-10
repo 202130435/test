@@ -166,12 +166,28 @@ def test_child_env_whitelist_strips_secrets():
     assert "RANDOM_SECRET" not in env
 
 
-def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
+def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path, monkeypatch):
+    spawn_count = [0]
+
+    def _ordered_command(symbol, pair, db_path):
+        spawn_count[0] += 1
+        if spawn_count[0] == 1:
+            return _slow_stop_command(symbol, pair, db_path)
+        return _sleep_command(symbol, pair, db_path)
+
     manager = PaperRunnerManager(
         lambda: tmp_path / "data",
-        command_builder=_slow_stop_command,
+        command_builder=_ordered_command,
     )
     errors = []
+    stop_in_progress = threading.Event()
+    orig_close_stdin = PaperRunnerManager._close_stdin
+
+    def _signaling_close_stdin(process):
+        stop_in_progress.set()
+        return orig_close_stdin(process)
+
+    monkeypatch.setattr(manager, "_close_stdin", _signaling_close_stdin)
     try:
         manager.start(["BTC"])
         status_durations = []
@@ -184,7 +200,7 @@ def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
 
         def _start_worker():
             try:
-                time.sleep(0.05)
+                assert stop_in_progress.wait(timeout=5.0)
                 manager.start(["BTC"])
             except Exception as err:
                 errors.append(err)
@@ -195,7 +211,7 @@ def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
         t_start.start()
 
         # status() must remain non-blocking while stop() is waiting on the child process.
-        time.sleep(0.08)
+        assert stop_in_progress.wait(timeout=5.0)
         t0 = time.monotonic()
         snap = manager.status()
         status_durations.append(time.monotonic() - t0)
@@ -205,6 +221,9 @@ def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
         t_start.join(timeout=10.0)
         assert not errors
         assert status_durations[0] < 0.2
+        final = manager.status()
+        assert final["workers"]["BTC"]["state"] == "running"
+        assert final["running_symbols"] == ["BTC"]
     finally:
         manager.stop_all()
 
@@ -339,6 +358,103 @@ def test_web_app_runner_endpoints_and_security_guards(tmp_path, monkeypatch):
         with pytest.raises(HTTPException) as ro_err:
             web_app.runner_start_api(_fake_request("127.0.0.1"))
         assert ro_err.value.status_code == 403
+    finally:
+        manager.stop_all()
+
+
+def test_http_layer_runner_start_security_guards(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    manager = PaperRunnerManager(
+        lambda: tmp_path / "data",
+        enabled_getter=web_app._runner_enabled,
+        command_builder=_sleep_command,
+    )
+    monkeypatch.setattr(web_app, "runner_manager", manager)
+    monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PAPER_RUNNER_ENABLED", "true")
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+
+    valid_headers = {
+        "Origin": "http://127.0.0.1:8080",
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "X-CoinPilot-Token": web_app.RUNNER_CONTROL_TOKEN,
+    }
+
+    try:
+        with TestClient(
+            web_app.app,
+            base_url="http://127.0.0.1:8080",
+            client=("127.0.0.1", 50000),
+        ) as client:
+            # 1) Bad Host blocked globally with 403.
+            bad_host = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "Host": "evil.com:8080"},
+            )
+            assert bad_host.status_code == 403
+            assert "Host" in bad_host.json()["detail"]
+
+            # 2) Forwarded / X-Forwarded-* blocked with 403.
+            for fwd in (
+                {"X-Forwarded-For": "127.0.0.1"},
+                {"Forwarded": "for=127.0.0.1"},
+            ):
+                bad_fwd = client.post(
+                    "/api/runner/start",
+                    json={"symbols": ["BTC"]},
+                    headers={**valid_headers, **fwd},
+                )
+                assert bad_fwd.status_code == 403
+                assert "Forwarded" in bad_fwd.json()["detail"]
+
+            # 3) Cross-origin / bad Origin blocked with 403.
+            bad_origin = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "Origin": "http://evil.com"},
+            )
+            assert bad_origin.status_code == 403
+            assert "Origin" in bad_origin.json()["detail"]
+
+            bad_sfs = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "Sec-Fetch-Site": "cross-site"},
+            )
+            assert bad_sfs.status_code == 403
+            assert "same-origin" in bad_sfs.json()["detail"]
+
+            # 4) Missing / wrong CSRF token blocked with 403.
+            no_csrf_headers = {
+                k: v for k, v in valid_headers.items() if k != "X-CoinPilot-Token"
+            }
+            no_csrf = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers=no_csrf_headers,
+            )
+            assert no_csrf.status_code == 403
+            assert "X-CoinPilot-Token" in no_csrf.json()["detail"]
+
+            bad_csrf = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "X-CoinPilot-Token": "wrong-token"},
+            )
+            assert bad_csrf.status_code == 403
+            assert "X-CoinPilot-Token" in bad_csrf.json()["detail"]
+
+            # 5) Valid loopback request succeeds over HTTP layer.
+            ok = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers=valid_headers,
+            )
+            assert ok.status_code == 200
+            assert ok.json()["workers"]["BTC"]["state"] == "running"
     finally:
         manager.stop_all()
 

@@ -39,7 +39,7 @@ def run(exchange, state):
 def test_actual_paper_database_in_http_dashboard(tmp_path, monkeypatch):
     exchange, state = entered(tmp_path)
     monkeypatch.setattr(web_app, 'discover_databases', lambda *a: [tmp_path / 'btc.sqlite3'])
-    with TestClient(web_app.app) as client:
+    with TestClient(web_app.app, base_url="http://127.0.0.1:8080") as client:
         response = client.get('/api/dashboard')
         event = response.json()['accounts'][0]['recent_events'][0]['payload']
         assert event['price'] == state.data['position']['entry_price']

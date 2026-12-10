@@ -466,3 +466,61 @@ def test_openapi_disabled_and_static_assets_exist():
     html = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
     assert 'max="2"' in html
     assert "1~2x" in html
+    js = (STATIC_DIRECTORY / "app.js").read_text(encoding="utf-8")
+    assert "로컬(127.0.0.1) 직접 접속 시에만 실행 제어 가능" in js
+
+
+def test_global_host_header_blocks_dns_rebinding_on_dashboard(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import web_app
+
+    state = make_database(tmp_path / "btc-v1.sqlite3")
+    monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    assert "testserver" not in web_app._allowed_hosts()
+    try:
+        with TestClient(web_app.app, base_url="http://127.0.0.1:8080") as client:
+            ok = client.get("/api/dashboard")
+            assert ok.status_code == 200
+            assert ok.json()["accounts"][0]["symbol"] == "BTC"
+
+            blocked = client.get("/api/dashboard", headers={"Host": "evil.com:8080"})
+            assert blocked.status_code == 403
+            assert blocked.headers["x-content-type-options"] == "nosniff"
+
+            blocked_ts = client.get("/api/dashboard", headers={"Host": "testserver"})
+            assert blocked_ts.status_code == 403
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_allowed_hosts_env_permits_external_read_without_control_token(
+    tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    import web_app
+
+    state = make_database(tmp_path / "btc-v1.sqlite3")
+    monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPER_RUNNER_ENABLED", "true")
+    monkeypatch.setenv("ALLOWED_HOSTS", "127.0.0.1,my-node.ts.net")
+    try:
+        with TestClient(
+            web_app.app,
+            base_url="http://127.0.0.1:8080",
+            client=("127.0.0.1", 50000),
+        ) as client:
+            allowed = client.get(
+                "/api/dashboard", headers={"Host": "my-node.ts.net"}
+            )
+            assert allowed.status_code == 200
+            body = allowed.json()
+            assert body["accounts"][0]["symbol"] == "BTC"
+            assert body["control_token"] is None
+
+            blocked = client.get("/api/dashboard", headers={"Host": "evil.com"})
+            assert blocked.status_code == 403
+    finally:
+        state.db.close()
+        state.lock.close()

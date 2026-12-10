@@ -2,6 +2,7 @@ import json
 import sqlite3
 from types import SimpleNamespace
 
+import ccxt
 import pytest
 
 from futures_paper import (
@@ -331,6 +332,11 @@ def test_isolated_liquidation_cap_keeps_balance_delta_equal_to_net_pnl(tmp_path)
         pos = state.data["position"]
         assert pos is not None
         isolated_margin = pos["entry_price"] * pos["quantity"] / args().leverage
+        entry_fee = pos["entry_fee"]
+        funding_pnl = -15.0
+        pos["funding_pnl"] = funding_pnl
+        state.data["balance"] += funding_pnl
+        state.save()
 
         # Catastrophic gap below BOTH protective stop AND liquidation price (~55.28).
         next_ts = state.data["candle"] + 900_000
@@ -340,12 +346,155 @@ def test_isolated_liquidation_cap_keeps_balance_delta_equal_to_net_pnl(tmp_path)
         assert state.data["position"] is None
         trade = state.data["trades"][-1]
         assert trade["reason"] == "approximate liquidation crossed"
-        assert trade["net_pnl"] == pytest.approx(-isolated_margin)
+        expected_net_pnl = -isolated_margin - entry_fee + funding_pnl
+        assert trade["funding_pnl"] == pytest.approx(funding_pnl)
+        assert trade["net_pnl"] == pytest.approx(expected_net_pnl)
+        assert trade["net_pnl"] < -isolated_margin
         assert state.data["balance"] - balance_before_entry == pytest.approx(trade["net_pnl"])
         assert (
             trade["gross_pnl"] - trade["fees"] + trade["funding_pnl"]
             == pytest.approx(trade["net_pnl"])
         )
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_funding_delayed_publish_retries_without_advancing_cursor(tmp_path):
+    slot_8h = 1_700_035_200_000  # Exact 8h UTC boundary
+    assert slot_8h % FUNDING_INTERVAL_MS == 0
+
+    state = PaperState(tmp_path / "f_delay.db", ["test"], 1_000)
+    state.data["position"] = {
+        "side": "long",
+        "entry_price": 100.0,
+        "stop_price": 90.0,
+        "quantity": 2.0,
+        "entry_fee": 0.1,
+        "opened_at": slot_8h - 2 * 900_000,
+        "funding_after": slot_8h - 900_000,
+        "funding_pnl": 0.0,
+        "liquidation_price": 50.0,
+    }
+    state.save()
+
+    class DelayedFundingExchange(Exchange):
+        def __init__(self):
+            super().__init__()
+            self.now_ms = slot_8h + 10_000  # +10s after 8h boundary
+            self.published = False
+
+        def milliseconds(self):
+            return self.now_ms
+
+        def fetch_funding_rate_history(self, symbol, since=None, limit=1000, params=None):
+            if not self.published:
+                return []
+            return [
+                {
+                    "timestamp": slot_8h + 5,
+                    "fundingRate": 0.01,
+                    "info": {"markPrice": "100"},
+                }
+            ]
+
+    ex = DelayedFundingExchange()
+    candle = [slot_8h - 900_000, 100, 101, 99, 100, 1]
+    try:
+        with pytest.raises(ccxt.NetworkError, match="not yet published"):
+            settle_funding(ex, state, args(), candle)
+        assert state.data["position"]["funding_after"] == slot_8h - 900_000
+        assert state.data["position"]["funding_pnl"] == 0.0
+
+        ex.published = True
+        ex.now_ms = slot_8h + 25_000
+        delta = settle_funding(ex, state, args(), candle)
+        assert delta == pytest.approx(-2.0)
+        assert state.data["position"]["funding_after"] == slot_8h
+        assert state.data["position"]["funding_pnl"] == pytest.approx(-2.0)
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_single_missing_15m_candle_after_last_recovers_when_flat(tmp_path):
+    exchange = Exchange()
+    state = PaperState(tmp_path / "single_gap.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        first_candle = state.data["candle"]
+        state.data["position"] = None
+        state.save()
+
+        # Omit exactly one 15m candle right after `last` (+900_000 missing).
+        gap_candle_1 = [first_candle + 2 * 900_000, 110, 111, 109, 110, 1]
+        gap_candle_2 = [first_candle + 3 * 900_000, 110, 111, 109, 110, 1]
+        exchange.trigger = exchange.trigger + [gap_candle_1, gap_candle_2]
+
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["recovery_halt"] is True
+        assert state.data["candle"] == gap_candle_2[0]
+        assert state.data["position"] is None
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_single_missing_15m_candle_with_open_position_halts_with_runtime_error(tmp_path):
+    exchange = Exchange()
+    state = PaperState(tmp_path / "open_single_gap.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["position"] is not None
+        first_candle = state.data["candle"]
+
+        # Omit exactly one 15m candle right after `last` while holding an open position.
+        gap_candle = [first_candle + 2 * 900_000, 110, 111, 109, 110, 1]
+        exchange.trigger = exchange.trigger + [gap_candle]
+
+        with pytest.raises(RuntimeError, match="history"):
+            paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["recovery_halt"] is True
+        assert (
+            state.db.execute(
+                "SELECT COUNT(*) FROM events WHERE event='gap_warning'"
+            ).fetchone()[0]
+            == 1
+        )
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_funding_induced_insolvency_forces_immediate_liquidation(tmp_path):
+    slot_8h = 1_700_035_200_000  # Exact 8h UTC boundary
+    assert slot_8h % FUNDING_INTERVAL_MS == 0
+
+    exchange = Exchange()
+    # Entry closes at slot_8h - 900_000 (07:45 UTC); next candle closes at slot_8h (08:00 UTC).
+    exchange.trigger = turn_up(slot_8h - 23 * 900_000)
+    state = PaperState(tmp_path / "funding_insolvent.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        pos = state.data["position"]
+        assert pos is not None
+        assert pos["stop_price"] < 109.0
+        assert pos["liquidation_price"] < 109.0
+
+        # Next candle stays well above stop & liquidation prices, but huge negative funding drains equity <= 0.
+        next_ts = state.data["candle"] + 900_000
+        assert next_ts + 900_000 == slot_8h
+        exchange.trigger = exchange.trigger + [[next_ts, 110.0, 111.0, 109.5, 110.0, 2]]
+        exchange.fetch_funding_rate_history = lambda *a, **kw: [
+            {"timestamp": slot_8h + 5, "fundingRate": 50.0, "info": {"markPrice": "110"}}
+        ]
+
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["position"] is None
+        assert state.data["bankrupt"] is True
+        assert state.data["daily"]["halted"] is True
+        assert state.data["daily"]["halt_reason"] == "account insolvent"
+        assert state.data["trades"][-1]["reason"] == "approximate liquidation crossed"
     finally:
         state.db.close()
         state.lock.close()

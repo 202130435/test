@@ -385,7 +385,7 @@ class PaperRunnerManager:
                         except OSError:
                             pass
             else:
-                grace_deadline = time.monotonic() + 2.5
+                grace_deadline = time.monotonic() + 5.0
                 still_alive = []
                 for process in to_wait:
                     remaining = max(0.05, grace_deadline - time.monotonic())

@@ -1,5 +1,5 @@
 COINPILOT LAB - GEMINI CODE REVIEW BUNDLE
-SOURCE COMMIT: e06dec51ebeeb7e000719f6bf72bbc8bd1d4fd77
+SOURCE COMMIT: 41a7db895c1982894f0be7ea8543e5493788c5e4
 SOURCE BRANCH: feat/unified-web-dashboard (committed tracked files only, no secrets)
 TOTAL FILES: 44
 
@@ -130,7 +130,7 @@ flowchart LR
 - 실행 중 DB 백업과 CSV·JSON 내보내기
 - 모바일 대응 통합 정적 웹 대시보드(`static/`), 성과 지표(수익률·승률·MDD·SVG 수익 곡선), 3R 일일 손실 게이지, 실전 1R 포지션 계산기(`POST /api/calc-risk`)
 - 원클릭 런처(`start.bat`, `start.command`, `launcher.py`) 및 웹 화면 내 `[▶ 시작 / ■ 중지]` 모의매매 제어
-- 자동 테스트 111개 (현재 브랜치 기준)
+- 자동 테스트 119개 (현재 브랜치 기준)
 
 ### 최근 작업 기록 — 2026-12-06 ~ 12-09
 
@@ -151,7 +151,7 @@ flowchart LR
    - **2단계 (선물 모의매매 · 리스크 · 스키마)**: `futures_paper.py` 고정 UTC+9(`KST`) 전환·15m 경량 선조회(`limit=5`)·필요 창 단위 연속성 검사·1,000봉 초과 갭 처리(보유 포지션 `RuntimeError` 중단·무포지션 안전 복구), 청산 우선 판정 및 단일 포지션 격리 증거금 손실 캡(`balance` 변화량 == `trades.net_pnl`), `settle_funding()` 8시간 경계 조건부 조회·`endTime +60_000` 버퍼·±60초 슬롯 판정 및 `record_closed_trade(..., funding_pnl=...)` 연동, `futures_risk.py` `entry_block_reason(config, risk_multiplier)` 축소 숏 허용·`stop_price` 기준 청산 비용·중복 진입 슬리피지 방지(`include_entry_slippage=False`), `automatic_assessment()` 직전 봉(`[:-1]`) ATR 적용, `trades` `UNIQUE(opened_at, closed_at)`·`idx_trades_closed_at` 및 기존 DB 트랜잭션 자동 마이그레이션.
    - **3단계 (대시보드 · 백업 · 계산기)**: ALL 탭 MDD를 동일 최악 계좌 `(종목명, %, 금액)` 쌍(독립 계좌 기준)으로 정합화, `equity_curve` 고점·저점 보존 다운샘플링 및 SVG `<circle>` 상한 적용, `_risk_summary()` `recovery_halt`/`bankrupt` 반영 및 `marked_equity_pnl` 단일 기준 통일, `POST /api/calc-risk` 증거금+진입수수료·`validate_liquidation_buffer()`·레버리지 `1~2x` 상한(`static/index.html` 동기화) 및 TP 비용 제외 기준 명시, `recent_trades`/`trades.csv` `funding_pnl` 포함, `paper_data.py` `backup-all --keep-days`(기본 30, 타임스탬프+`manifest.json` 안전 삭제)·`clear-recovery-halt`·봉 마감 시각(`+900_000`) 기준 stale 계산, `compose.yaml` `init-data` `chown -R` 복구.
    - **4단계 (현물 봇 `bot.py` 결함 수정)**: `createMarketBuyOrderRequiresPrice: False` 제거 및 시장가 매수 `create_market_buy_order_with_cost()` 적용, 봉 마감 시각 검증, SQLite WAL+`busy_timeout`, `SIGTERM` 핸들러 및 자원 정리, 제3통화(BNB 등) 수수료 추적, 현금 음수 방지 추가.
-   - **5단계 (회귀 테스트 및 문서 동기화)**: 1~4단계 전 항목 오프라인 회귀 테스트 추가(총 **111개 통과**, 실제 API/주문 0건) 및 `README.md`·`REMEDIATION.md`·`CoinPilot-Lab-Gemini-Review.txt` 동기화.
+   - **5단계 (회귀 테스트 및 문서 동기화)**: 1~4단계 및 2차 리뷰 잔여 결함 전 항목 오프라인 회귀 테스트 추가(총 **119개 통과**, 실제 API/주문 0건) 및 `README.md`·`STRATEGY.md`·`COURSE_SPEC.md` 동기화.
 
 ### 코드 검토 보완 — 2026-11-26
 
@@ -233,7 +233,7 @@ SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP와 �
 
 ### 현재 검증 상태와 다음 작업
 
-- 초기 테스트 51개에서 코드 검토 회귀 테스트를 추가해 현재 **80개**가 통과했습니다.
+- 초기 테스트 51개에서 코드 검토·보안 회귀 테스트를 추가해 현재 **119개**가 통과했습니다.
 - Python 문법 검사와 의존성 검사도 통과했습니다.
 - 현물 주문 경로는 구현됐지만 실제 계정에서 검증하지 않았습니다.
 - 선물 모의매매 실행기는 공개 USDT-M 시세로 가상 진입·청산·손익 기록까지 수행하지만 거래소 주문을 전송하지 않습니다.
@@ -459,8 +459,10 @@ FILE: STRATEGY.md
 
 ```text
 허용 손실액 = 기준 평가금 × 0.005 × 위험 배수
-단위당 손실 = |진입가 - 손절가| + 예상 왕복 수수료
-              + 예상 왕복 슬리피지 + 펀딩 버퍼
+단위당 손실 = |진입가 - 손절가|
+              + (진입가 + 손절가) × 편도 수수료율
+              + (진입가 + 손절가) × 편도 슬리피지율
+              + 진입가 × 펀딩 버퍼
 위험 기준 수량 = 허용 손실액 / 단위당 손실
 레버리지 기준 최대 수량 = 계좌 평가금 × 2 / 진입가
 
@@ -570,8 +572,8 @@ FILE: COURSE_SPEC.md
 ```text
 1R = 기준 평가금 × 거래당 위험률 × 위험 배수
 단위당 예상 손실 = |진입가 - 손절가|
-                   + 진입가 × 왕복 수수료율
-                   + 진입가 × 왕복 슬리피지율
+                   + (진입가 + 손절가) × 편도 수수료율
+                   + (진입가 + 손절가) × 편도 슬리피지율
                    + 진입가 × 펀딩 버퍼
 위험 기준 수량 = 1R / 단위당 예상 손실
 레버리지 상한 수량 = 현재 평가금 × 레버리지 / 진입가
@@ -697,6 +699,9 @@ ssh -L 8080:127.0.0.1:8080 VPS사용자@VPS주소
 sudo tailscale serve --bg http://127.0.0.1:8080
 tailscale serve status
 ```
+
+Tailscale Serve 도메인으로 접속하려면 `/opt/coin-bot/.env`에 `ALLOWED_HOSTS=127.0.0.1,localhost,::1,<tailscale-hostname>`을 설정하고 `docker compose up -d dashboard`로 반영한다.
+허용 목록에 없는 `Host` 헤더는 전역 HTTP 403으로 차단되며, 허용된 외부 도메인 접속에서도 `control_token`은 발급되지 않는다.
 
 대시보드는 읽기 전용이지만 거래 내역이 포함된다. 인증과 HTTPS 없이 공인 IP의 8080 포트를 열지 않는다.
 
@@ -849,7 +854,7 @@ FILE: REMEDIATION.md
 
 ## 검증과 남은 작업
 
-자동 테스트 111개 통과. 실제 매매 주문은 실행하지 않았다.
+자동 테스트 119개 통과. 실제 매매 주문은 실행하지 않았다.
 회귀 테스트는 가짜 거래소를 사용해 손절·펀딩·장애를 재현하므로 Binance 실환경 호환성이나 수익성을 검증한 결과는 아니다.
 Compose 설정을 검사했으며 VPS의 실제 systemd 타이머 동작은 배포 후 확인해야 한다.
 Docker 이미지 빌드는 이 클라우드의 빌드 컨테이너에서 패키지 저장소 연결이
@@ -1135,7 +1140,21 @@ def main():
         identity = [args.live, args.symbol, args.timeframe, args.fast, args.slow, args.capital, args.quote_amount, args.fee]
         state = State(args.state, identity, args.capital)
         while not stop_requested:
-            step(exchange, state, args)
+            try:
+                step(exchange, state, args)
+            except (ccxt.NetworkError, ccxt.ExchangeNotAvailable) as error:
+                if state.data.get('pending'):
+                    raise
+                print(
+                    json.dumps(
+                        {'event': 'network_skip', 'reason': type(error).__name__},
+                        ensure_ascii=False,
+                        separators=(',', ':'),
+                    ),
+                    flush=True,
+                )
+                if args.once:
+                    raise
             if args.once or stop_requested:
                 break
             deadline = time.monotonic() + args.interval
@@ -1941,15 +1960,17 @@ def plan_entry(
     position: Position = Position(),
     strategy_config: StrategyConfig = StrategyConfig(),
     risk_config: RiskConfig = RiskConfig(),
+    decision: Decision | None = None,
 ) -> EntryPlanResult:
     """Return an entry plan only after strategy, checklist and risk approval."""
-    decision = decide(
-        daily=daily,
-        four_hour=four_hour,
-        trigger_candles=trigger_candles,
-        position=position,
-        config=strategy_config,
-    )
+    if decision is None:
+        decision = decide(
+            daily=daily,
+            four_hour=four_hour,
+            trigger_candles=trigger_candles,
+            position=position,
+            config=strategy_config,
+        )
     entry_actions = {Action.ENTER_LONG: "long", Action.ENTER_SHORT: "short"}
     side = entry_actions.get(decision.action)
     if side is None:
@@ -2215,14 +2236,22 @@ class PaperState:
         )
 
 
-def public_read(method, *args, **kwargs):
+def public_read(method, *args, stop_check=None, **kwargs):
     for attempt in range(3):
         try:
             return method(*args, **kwargs)
         except (ccxt.NetworkError, ccxt.ExchangeNotAvailable):
-            if attempt == 2:
+            if attempt == 2 or (stop_check is not None and stop_check()):
                 raise
-            time.sleep(2 ** attempt)
+            delay = 2 ** attempt
+            if stop_check is None:
+                time.sleep(delay)
+            else:
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    if stop_check():
+                        raise
+                    time.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
 
 
 def _check_contiguous(candles, timeframe):
@@ -2231,8 +2260,10 @@ def _check_contiguous(candles, timeframe):
         raise ccxt.NetworkError(f'Non-contiguous {timeframe} candles')
 
 
-def closed_candles(exchange, symbol, timeframe, limit, *, contiguous_window=None):
-    candles = public_read(exchange.fetch_ohlcv, symbol, timeframe, limit=limit)
+def closed_candles(exchange, symbol, timeframe, limit, *, contiguous_window=None, stop_check=None):
+    candles = public_read(
+        exchange.fetch_ohlcv, symbol, timeframe, limit=limit, stop_check=stop_check
+    )
     now = exchange.milliseconds()
     candles = [c for c in candles if int(c[0]) + TF_MS[timeframe] <= now]
     if len(candles) < 2:
@@ -2313,11 +2344,11 @@ def automatic_assessment(
     )
 
 
-def open_interest_reviewed(exchange, symbol):
+def open_interest_reviewed(exchange, symbol, stop_check=None):
     if not exchange.has.get("fetchOpenInterest"):
         return False, None
     try:
-        value = public_read(exchange.fetch_open_interest, symbol)
+        value = public_read(exchange.fetch_open_interest, symbol, stop_check=stop_check)
     except (ccxt.NetworkError, ccxt.ExchangeNotAvailable):
         return False, None
     amount = value.get("openInterestAmount")
@@ -2384,7 +2415,7 @@ def _process_candle(
     strategy_config,
     risk_config,
     assessment_builder=automatic_assessment,
-    *, daily, four_hour, trigger, allow_entry=True,
+    *, daily, four_hour, trigger, allow_entry=True, stop_check=None,
 ):
     stamp = int(trigger[-1][0])
     mark_price = float(trigger[-1][4])
@@ -2419,9 +2450,16 @@ def _process_candle(
         )
     )
     funding_delta = settle_funding(
-        exchange, state, args, trigger[-1], exit_at_open=(stop_crossed or liq_crossed)
+        exchange,
+        state,
+        args,
+        trigger[-1],
+        exit_at_open=(stop_crossed or liq_crossed),
+        stop_check=stop_check,
     )
     equity = current_equity(state.data, mark_price)
+    if equity <= 0:
+        state.data['bankrupt'] = True
     daily_state = replace(
         daily_state,
         marked_equity_pnl=equity - daily_state.session_start_equity,
@@ -2429,7 +2467,7 @@ def _process_candle(
     )
     position = _position(state.data)
     decision = decide(daily, four_hour, trigger, position, strategy_config)
-    if position.side != 'flat' and liq_crossed:
+    if position.side != 'flat' and (liq_crossed or equity <= 0):
         decision = replace(
             decision,
             action=Action.EXIT_LONG if position.side == 'long' else Action.EXIT_SHORT,
@@ -2444,8 +2482,11 @@ def _process_candle(
             stop = float(stored["stop_price"])
             base_exit = min(candle_open, stop) if side == "long" else max(candle_open, stop)
         elif decision.reasons == ('approximate liquidation crossed',):
-            liq = float(stored['liquidation_price'])
-            base_exit = min(candle_open, liq) if side == "long" else max(candle_open, liq)
+            if liq_crossed and stored.get('liquidation_price') is not None:
+                liq = float(stored['liquidation_price'])
+                base_exit = min(candle_open, liq) if side == "long" else max(candle_open, liq)
+            else:
+                base_exit = mark_price
         else:
             base_exit = mark_price
         exit_price = paper_fill(base_exit, side, False, args.slippage)
@@ -2457,13 +2498,14 @@ def _process_candle(
         gross_pnl = (exit_price - entry_price) * quantity * direction
         exit_fee = exit_price * quantity * args.fee
         total_fees = entry_fee + exit_fee
-        uncapped_net_pnl = gross_pnl - total_fees + trade_funding_pnl
         isolated_margin = entry_price * quantity / args.leverage
-        net_pnl = max(uncapped_net_pnl, -isolated_margin)
-        if net_pnl > uncapped_net_pnl:
-            # Cap single isolated position loss at its isolated margin and keep ledger exact.
-            gross_pnl = net_pnl + total_fees - trade_funding_pnl
-        balance_delta = net_pnl + entry_fee - trade_funding_pnl
+        raw_exit_pnl = gross_pnl - exit_fee
+        capped_exit_pnl = max(raw_exit_pnl, -isolated_margin)
+        if capped_exit_pnl > raw_exit_pnl:
+            # Cap only price loss + exit fee at isolated margin; never refund entry_fee or funding.
+            gross_pnl = capped_exit_pnl + exit_fee
+        net_pnl = gross_pnl - total_fees + trade_funding_pnl
+        balance_delta = capped_exit_pnl
         state.data["balance"] += balance_delta
         daily_state = replace(
             daily_state,
@@ -2533,7 +2575,9 @@ def _process_candle(
             _save_candle(state, daily_state, stamp, mark_price, risk_config)
             return
         side = "long" if decision.action == Action.ENTER_LONG else "short"
-        oi_reviewed, open_interest = open_interest_reviewed(exchange, args.symbol)
+        oi_reviewed, open_interest = open_interest_reviewed(
+            exchange, args.symbol, stop_check=stop_check
+        )
         assessment = assessment_builder(
             trigger,
             side,
@@ -2550,6 +2594,7 @@ def _process_candle(
             daily_state=daily_state,
             strategy_config=strategy_config,
             risk_config=risk_config,
+            decision=decision,
         )
         if result.ready:
             entry_price = paper_fill(mark_price, side, True, args.slippage)
@@ -2660,7 +2705,7 @@ def _funding_slot(timestamp_ms):
     return slot if abs(timestamp_ms - slot) <= FUNDING_JITTER_MS else timestamp_ms
 
 
-def settle_funding(exchange, state, args, candle, exit_at_open=False):
+def settle_funding(exchange, state, args, candle, exit_at_open=False, stop_check=None):
     stored = state.data['position']
     if not stored:
         return 0.0
@@ -2676,6 +2721,7 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
         return 0.0
     query_end = end + FUNDING_JITTER_MS
     total = 0.0
+    matched_slots = set()
     cursor = max(0, next_slot - FUNDING_JITTER_MS)
     while cursor <= query_end:
         rates = public_read(
@@ -2684,6 +2730,7 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
             since=cursor,
             limit=1000,
             params={'endTime': query_end},
+            stop_check=stop_check,
         )
         rates = sorted(
             (r for r in rates if cursor <= int(r['timestamp']) <= query_end),
@@ -2694,6 +2741,7 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
             slot = _funding_slot(ts)
             if not (after < slot <= end):
                 continue
+            matched_slots.add(slot)
             rate = float(item['fundingRate'])
             mark = float(item.get('markPrice') or (item.get('info') or {}).get('markPrice') or candle[1])
             if not math.isfinite(rate) or not math.isfinite(mark) or mark <= 0:
@@ -2708,6 +2756,12 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
         if len(rates) < 1000:
             break
         cursor = int(rates[-1]['timestamp']) + 1
+    last_expected_slot = (end // FUNDING_INTERVAL_MS) * FUNDING_INTERVAL_MS
+    if (
+        last_expected_slot not in matched_slots
+        and 0 <= exchange.milliseconds() - last_expected_slot < 120_000
+    ):
+        raise ccxt.NetworkError("Funding history not yet published; retrying")
     state.data['balance'] += total
     stored['funding_pnl'] = stored.get('funding_pnl', 0.0) + total
     stored['funding_after'] = end
@@ -2715,17 +2769,25 @@ def settle_funding(exchange, state, args, candle, exit_at_open=False):
 
 
 def paper_step(exchange, state, args, strategy_config, risk_config,
-               assessment_builder=automatic_assessment):
+               assessment_builder=automatic_assessment, *, stop_check=None):
     last = state.data['candle']
     # Lightweight 15m probe avoids fetching 1000 candles across 3 timeframes when no new candle closed.
-    probe = closed_candles(exchange, args.symbol, '15m', 5, contiguous_window=0)
+    probe = closed_candles(
+        exchange, args.symbol, '15m', 5, contiguous_window=0, stop_check=stop_check
+    )
     if int(probe[-1][0]) <= last:
         _emit(event='already_processed', candle=probe[-1][0])
         return
 
-    daily = closed_candles(exchange, args.symbol, '1d', 1000, contiguous_window=0)
-    four_hour = closed_candles(exchange, args.symbol, '4h', 1000, contiguous_window=0)
-    trigger = closed_candles(exchange, args.symbol, '15m', 1000, contiguous_window=0)
+    daily = closed_candles(
+        exchange, args.symbol, '1d', 1000, contiguous_window=0, stop_check=stop_check
+    )
+    four_hour = closed_candles(
+        exchange, args.symbol, '4h', 1000, contiguous_window=0, stop_check=stop_check
+    )
+    trigger = closed_candles(
+        exchange, args.symbol, '15m', 1000, contiguous_window=0, stop_check=stop_check
+    )
     pending = [i for i, c in enumerate(trigger) if c[0] > last]
     if not pending:
         _emit(event='already_processed', candle=trigger[-1][0])
@@ -2739,9 +2801,11 @@ def paper_step(exchange, state, args, strategy_config, risk_config,
     )
     regime_window = strategy_config.regime_slow + 1
 
+    gap_detected = False
     if not last:
         pending = [len(trigger) - 1]
     elif trigger[pending[0]][0] > last + TF_MS['15m']:
+        gap_detected = True
         state.data['recovery_halt'] = True
         _record_event(
             state,
@@ -2752,18 +2816,21 @@ def paper_step(exchange, state, args, strategy_config, risk_config,
             available_from=trigger[pending[0]][0],
         )
         state.save()
+        if state.data.get('position') is not None:
+            raise RuntimeError(
+                'Open position history gap detected; manual reconciliation required'
+            )
         if pending[0] < required - 1:
-            if state.data.get('position') is not None:
-                raise RuntimeError(
-                    'Open position history window exceeded; manual reconciliation required'
-                )
             pending = [i for i in pending if i >= required - 1]
             if not pending:
                 raise RuntimeError(
                     'Insufficient history window to recover after gap; manual intervention required'
                 )
 
-    trigger_window_start = max(0, pending[0] - (required - 1))
+    if gap_detected and state.data.get('position') is None:
+        trigger_window_start = pending[0]
+    else:
+        trigger_window_start = max(0, pending[0] - (required - 1))
     _check_contiguous(trigger[trigger_window_start:], '15m')
 
     for index in pending:
@@ -2783,9 +2850,19 @@ def paper_step(exchange, state, args, strategy_config, risk_config,
         _check_contiguous(h[-regime_window:], '4h')
         before = copy.deepcopy(state.data)
         try:
-            _process_candle(exchange, state, args, strategy_config, risk_config, assessment_builder,
-                            daily=d, four_hour=h, trigger=trigger[:index + 1],
-                            allow_entry=index == len(trigger) - 1)
+            _process_candle(
+                exchange,
+                state,
+                args,
+                strategy_config,
+                risk_config,
+                assessment_builder,
+                daily=d,
+                four_hour=h,
+                trigger=trigger[:index + 1],
+                allow_entry=index == len(trigger) - 1,
+                stop_check=stop_check,
+            )
         except BaseException:
             state.db.rollback()
             state.data = before
@@ -2860,34 +2937,14 @@ def main():
         }
     )
     exchange.session.trust_env = True
-    public_read(exchange.load_markets)
-    market = exchange.market(args.symbol)
-    if not market.get("contract") or market.get("linear") is False:
-        parser.error("An active linear futures market is required")
-    if market.get("active") is False:
-        parser.error("The futures market is inactive")
-    for timeframe in ("15m", "4h", "1d"):
-        if timeframe not in exchange.timeframes:
-            parser.error(f"Unsupported timeframe: {timeframe}")
-
-    identity = [
-        args.symbol,
-        args.capital,
-        args.leverage,
-        args.risk,
-        args.daily_loss_r,
-        args.fee,
-        args.slippage,
-        args.funding_buffer,
-        args.volume_multiplier,
-        args.allow_short,
-    ]
-    state = PaperState(args.state, identity, args.capital)
     stop_requested = False
 
     def _request_stop(_signum, _frame):
         nonlocal stop_requested
         stop_requested = True
+
+    def _stop_check():
+        return stop_requested
 
     signal.signal(signal.SIGINT, _request_stop)
     if hasattr(signal, "SIGTERM"):
@@ -2912,22 +2969,66 @@ def main():
             daemon=True,
         ).start()
 
+    state = None
     try:
+        try:
+            public_read(exchange.load_markets, stop_check=_stop_check)
+        except (ccxt.NetworkError, ccxt.ExchangeNotAvailable):
+            if stop_requested:
+                return
+            raise
+        market = exchange.market(args.symbol)
+        if not market.get("contract") or market.get("linear") is False:
+            parser.error("An active linear futures market is required")
+        if market.get("active") is False:
+            parser.error("The futures market is inactive")
+        for timeframe in ("15m", "4h", "1d"):
+            if timeframe not in exchange.timeframes:
+                parser.error(f"Unsupported timeframe: {timeframe}")
+
+        identity = [
+            args.symbol,
+            args.capital,
+            args.leverage,
+            args.risk,
+            args.daily_loss_r,
+            args.fee,
+            args.slippage,
+            args.funding_buffer,
+            args.volume_multiplier,
+            args.allow_short,
+        ]
+        state = PaperState(args.state, identity, args.capital)
         while not stop_requested:
             try:
-                paper_step(exchange, state, args, strategy_config, risk_config)
+                paper_step(
+                    exchange,
+                    state,
+                    args,
+                    strategy_config,
+                    risk_config,
+                    stop_check=_stop_check,
+                )
             except (ccxt.NetworkError, ccxt.ExchangeNotAvailable) as error:
                 _emit(event='network_skip', reason=type(error).__name__)
                 if args.once:
                     raise
+            except RuntimeError as error:
+                if not args.once and state.data.get('recovery_halt'):
+                    _emit(event='manual_reconciliation_halt', reason=str(error))
+                    while not stop_requested:
+                        time.sleep(0.2)
+                    break
+                raise
             if args.once or stop_requested:
                 break
             deadline = time.monotonic() + args.interval
             while not stop_requested and time.monotonic() < deadline:
                 time.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
     finally:
-        state.db.close()
-        state.lock.close()
+        if state is not None:
+            state.db.close()
+            state.lock.close()
 
 
 if __name__ == "__main__":
@@ -3803,7 +3904,7 @@ class PaperRunnerManager:
                         except OSError:
                             pass
             else:
-                grace_deadline = time.monotonic() + 2.5
+                grace_deadline = time.monotonic() + 5.0
                 still_alive = []
                 for process in to_wait:
                     remaining = max(0.05, grace_deadline - time.monotonic())
@@ -3936,10 +4037,26 @@ DEFAULT_DAILY_LOSS_R = 3.0
 DEFAULT_MAX_DAILY_TRADES = 6
 DEFAULT_MAX_CONSECUTIVE_LOSSES = 3
 FALSY_ENV = {"0", "false", "no", "off"}
+DEFAULT_ALLOWED_HOSTS = "127.0.0.1,localhost,::1"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 RUNNER_CONTROL_TOKEN = secrets.token_urlsafe(32)
 
 logger = logging.getLogger(__name__)
+
+
+def _allowed_hosts() -> frozenset[str]:
+    raw = os.environ.get("ALLOWED_HOSTS")
+    if raw is None or not raw.strip():
+        raw = DEFAULT_ALLOWED_HOSTS
+    hosts = set()
+    for item in raw.split(","):
+        candidate = item.strip().lower()
+        if not candidate:
+            continue
+        if candidate.startswith("[") and candidate.endswith("]"):
+            candidate = candidate[1:-1]
+        hosts.add(candidate)
+    return frozenset(hosts) or LOOPBACK_HOSTS
 
 
 def _active_data_directory():
@@ -4597,9 +4714,7 @@ def _require_local_runner_access(
         )
 
 
-@app.middleware("http")
-async def security_headers(request, call_next):
-    response = await call_next(request)
+def _apply_security_headers(response):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -4615,6 +4730,20 @@ async def security_headers(request, call_next):
         "frame-ancestors 'none'"
     )
     return response
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    parsed_host = _parse_host_header(request.headers.get("host"))
+    if parsed_host is None or parsed_host[0] not in _allowed_hosts():
+        return _apply_security_headers(
+            JSONResponse(
+                status_code=403,
+                content={"detail": "허용되지 않은 Host 헤더입니다."},
+            )
+        )
+    response = await call_next(request)
+    return _apply_security_headers(response)
 
 
 @app.get("/health")
@@ -6141,6 +6270,8 @@ function renderRunner(runner) {
   const workers = Object.values(runner.workers || {});
   const errored = workers.filter((w) => w.state === "error");
   const runningSymbols = runner.running_symbols || [];
+  const canControl = Boolean(uiState.controlToken);
+  const localOnlyNotice = "로컬(127.0.0.1) 직접 접속 시에만 실행 제어 가능";
 
   dot.classList.toggle("running", Boolean(runner.running));
   dot.classList.toggle("error", !runner.running && errored.length > 0);
@@ -6154,13 +6285,16 @@ function renderRunner(runner) {
     sub.textContent = stateParts.join(" · ");
   } else {
     title.textContent = "모의매매 대기 중";
-    sub.textContent = "종목을 선택하고 [▶ 시작]을 누르면 백그라운드 수집이 시작됩니다.";
+    sub.textContent = canControl
+      ? "종목을 선택하고 [▶ 시작]을 누르면 백그라운드 수집이 시작됩니다."
+      : localOnlyNotice;
   }
 
-  startBtn.disabled = uiState.runnerBusy;
-  stopBtn.disabled = uiState.runnerBusy || !runner.running;
+  startBtn.disabled = uiState.runnerBusy || !canControl;
+  stopBtn.disabled = uiState.runnerBusy || !canControl || !runner.running;
 
   const errorMessages = [];
+  if (!canControl && runner.running) errorMessages.push(localOnlyNotice);
   if (uiState.runnerMessage) errorMessages.push(uiState.runnerMessage);
   for (const w of errored) {
     if (w.last_log) errorMessages.push(`${w.symbol}: ${w.last_log}`);
@@ -6361,7 +6495,7 @@ title CoinPilot Lab
 if not exist ".venv\Scripts\python.exe" (
     echo [CoinPilot Lab] 최초 실행 환경을 구성합니다 (.venv 생성 중)...
     where py >nul 2>nul
-    if %errorlevel% equ 0 (
+    if not errorlevel 1 (
         py -3.12 -m venv .venv 2>nul || py -3 -m venv .venv
     ) else (
         python -m venv .venv
@@ -6377,7 +6511,7 @@ set "NEED_INSTALL=0"
 if not exist ".venv\.installed" set "NEED_INSTALL=1"
 if "%NEED_INSTALL%"=="0" (
     ".venv\Scripts\python.exe" -c "import ccxt, fastapi, uvicorn, portalocker" >nul 2>nul
-    if %errorlevel% neq 0 set "NEED_INSTALL=1"
+    if errorlevel 1 set "NEED_INSTALL=1"
 )
 
 if "%NEED_INSTALL%"=="1" (
@@ -6385,13 +6519,13 @@ if "%NEED_INSTALL%"=="1" (
     echo [CoinPilot Lab] 필수 패키지를 설치(또는 복구)합니다...
     ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul
     ".venv\Scripts\python.exe" -m pip install -r requirements.txt
-    if %errorlevel% neq 0 (
+    if errorlevel 1 (
         echo [오류] 패키지 설치에 실패했습니다. 네트워크 연결을 확인해 주세요.
         pause
         exit /b 1
     )
     ".venv\Scripts\python.exe" -c "import ccxt, fastapi, uvicorn, portalocker" >nul 2>nul
-    if %errorlevel% neq 0 (
+    if errorlevel 1 (
         echo [오류] 핵심 패키지 확인에 실패했습니다. .venv 폴더를 삭제한 뒤 다시 시도해 주세요.
         pause
         exit /b 1
@@ -6400,7 +6534,7 @@ if "%NEED_INSTALL%"=="1" (
 )
 
 ".venv\Scripts\python.exe" launcher.py %*
-if %errorlevel% neq 0 (
+if errorlevel 1 (
     echo.
     echo [오류] 프로그램이 비정상 종료되었습니다. 위 메시지를 확인해 주세요.
     pause
@@ -6615,15 +6749,34 @@ def test_offline_ccxt_binance_market_buy_with_cost_payload():
             }
         ]
     )
-    # Market buy with cost sends quoteOrderQty (not base quantity) without createMarketBuyOrderRequiresPrice=False.
-    buy_req = ex.create_order_request(
+    captured = []
+
+    def fake_request(path, api='public', method='GET', params=None, headers=None, body=None, config=None):
+        captured.append((path, api, method, dict(params or {})))
+        return {
+            'symbol': 'BTCUSDT',
+            'orderId': 1,
+            'clientOrderId': (params or {}).get('newClientOrderId', ''),
+            'status': 'FILLED',
+            'executedQty': '0.5',
+            'cummulativeQuoteQty': '10',
+            'fills': [],
+        }
+
+    ex.request = fake_request
+
+    # Actual create_market_buy_order_with_cost method path sends quoteOrderQty (not base quantity).
+    order = ex.create_market_buy_order_with_cost(
         'BTC/USDT',
-        'market',
-        'buy',
         10.0,
-        None,
-        {'cost': 10.0, 'newClientOrderId': 'spotbot-test-buy'},
+        {'newClientOrderId': 'spotbot-test-buy'},
     )
+    assert order['status'] == 'closed'
+    assert len(captured) == 1
+    path, api, method, buy_req = captured[0]
+    assert path == 'order'
+    assert api in ('private', ['private'])
+    assert method == 'POST'
     assert buy_req['symbol'] == 'BTCUSDT'
     assert buy_req['side'] == 'BUY'
     assert buy_req['type'] == 'MARKET'
@@ -6643,6 +6796,80 @@ def test_offline_ccxt_binance_market_buy_with_cost_payload():
     assert sell_req['side'] == 'SELL'
     assert sell_req['quantity'] == '0.001'
     assert 'quoteOrderQty' not in sell_req
+
+
+def test_main_skips_stale_network_error_without_crashing(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    import bot
+
+    handlers = {}
+    clock = [0.0]
+
+    def fake_signal(signum, handler):
+        handlers[signum] = handler
+
+    def fake_monotonic():
+        return clock[0]
+
+    def fake_sleep(seconds):
+        clock[0] += max(seconds, 1.0)
+
+    class StaleThenFreshSpotExchange(Exchange):
+        def __init__(self, _config):
+            super().__init__(now_offset_ms=5 * TF_1M)
+            self.session = SimpleNamespace(trust_env=False)
+            self.timeframes = {'1m': '1m'}
+            self.fetch_calls = 0
+
+        def load_markets(self):
+            return {}
+
+        def market(self, symbol):
+            info = super().market(symbol)
+            info.update({'spot': True, 'active': True})
+            return info
+
+        def fetch_ohlcv(self, *a, **kw):
+            self.fetch_calls += 1
+            if self.fetch_calls == 1:
+                self.now_offset_ms = 5 * TF_1M  # Stale -> raises NetworkError('Stale ...')
+            else:
+                self.now_offset_ms = 30_000  # Fresh -> processes buy and requests stop
+                handlers[bot._sig_module.SIGINT](bot._sig_module.SIGINT, None)
+            return super().fetch_ohlcv(*a, **kw)
+
+        def close(self):
+            pass
+
+    state_path = tmp_path / 'main_skip.db'
+    monkeypatch.setattr(bot, 'SpotExchange', StaleThenFreshSpotExchange)
+    monkeypatch.setattr(bot._sig_module, 'signal', fake_signal)
+    monkeypatch.setattr(bot.time, 'monotonic', fake_monotonic)
+    monkeypatch.setattr(bot.time, 'sleep', fake_sleep)
+    monkeypatch.setattr(
+        sys,
+        'argv',
+        [
+            'bot.py',
+            '--symbol', 'BTC/USDT',
+            '--timeframe', '1m',
+            '--fast', '2',
+            '--slow', '3',
+            '--quote-amount', '10',
+            '--capital', '100',
+            '--interval', '1',
+            '--state', str(state_path),
+        ],
+    )
+
+    bot.main()
+    lines = [json.loads(line) for line in capsys.readouterr().out.strip().splitlines()]
+    assert any(
+        item.get('event') == 'network_skip' and item.get('reason') == 'NetworkError'
+        for item in lines
+    )
+    assert any(item.get('side') == 'buy' and item.get('mode') == 'paper' for item in lines)
 
 
 def test_state_isolation(tmp_path):
@@ -6726,6 +6953,7 @@ import json
 import sqlite3
 from types import SimpleNamespace
 
+import ccxt
 import pytest
 
 from futures_paper import (
@@ -7055,6 +7283,11 @@ def test_isolated_liquidation_cap_keeps_balance_delta_equal_to_net_pnl(tmp_path)
         pos = state.data["position"]
         assert pos is not None
         isolated_margin = pos["entry_price"] * pos["quantity"] / args().leverage
+        entry_fee = pos["entry_fee"]
+        funding_pnl = -15.0
+        pos["funding_pnl"] = funding_pnl
+        state.data["balance"] += funding_pnl
+        state.save()
 
         # Catastrophic gap below BOTH protective stop AND liquidation price (~55.28).
         next_ts = state.data["candle"] + 900_000
@@ -7064,12 +7297,155 @@ def test_isolated_liquidation_cap_keeps_balance_delta_equal_to_net_pnl(tmp_path)
         assert state.data["position"] is None
         trade = state.data["trades"][-1]
         assert trade["reason"] == "approximate liquidation crossed"
-        assert trade["net_pnl"] == pytest.approx(-isolated_margin)
+        expected_net_pnl = -isolated_margin - entry_fee + funding_pnl
+        assert trade["funding_pnl"] == pytest.approx(funding_pnl)
+        assert trade["net_pnl"] == pytest.approx(expected_net_pnl)
+        assert trade["net_pnl"] < -isolated_margin
         assert state.data["balance"] - balance_before_entry == pytest.approx(trade["net_pnl"])
         assert (
             trade["gross_pnl"] - trade["fees"] + trade["funding_pnl"]
             == pytest.approx(trade["net_pnl"])
         )
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_funding_delayed_publish_retries_without_advancing_cursor(tmp_path):
+    slot_8h = 1_700_035_200_000  # Exact 8h UTC boundary
+    assert slot_8h % FUNDING_INTERVAL_MS == 0
+
+    state = PaperState(tmp_path / "f_delay.db", ["test"], 1_000)
+    state.data["position"] = {
+        "side": "long",
+        "entry_price": 100.0,
+        "stop_price": 90.0,
+        "quantity": 2.0,
+        "entry_fee": 0.1,
+        "opened_at": slot_8h - 2 * 900_000,
+        "funding_after": slot_8h - 900_000,
+        "funding_pnl": 0.0,
+        "liquidation_price": 50.0,
+    }
+    state.save()
+
+    class DelayedFundingExchange(Exchange):
+        def __init__(self):
+            super().__init__()
+            self.now_ms = slot_8h + 10_000  # +10s after 8h boundary
+            self.published = False
+
+        def milliseconds(self):
+            return self.now_ms
+
+        def fetch_funding_rate_history(self, symbol, since=None, limit=1000, params=None):
+            if not self.published:
+                return []
+            return [
+                {
+                    "timestamp": slot_8h + 5,
+                    "fundingRate": 0.01,
+                    "info": {"markPrice": "100"},
+                }
+            ]
+
+    ex = DelayedFundingExchange()
+    candle = [slot_8h - 900_000, 100, 101, 99, 100, 1]
+    try:
+        with pytest.raises(ccxt.NetworkError, match="not yet published"):
+            settle_funding(ex, state, args(), candle)
+        assert state.data["position"]["funding_after"] == slot_8h - 900_000
+        assert state.data["position"]["funding_pnl"] == 0.0
+
+        ex.published = True
+        ex.now_ms = slot_8h + 25_000
+        delta = settle_funding(ex, state, args(), candle)
+        assert delta == pytest.approx(-2.0)
+        assert state.data["position"]["funding_after"] == slot_8h
+        assert state.data["position"]["funding_pnl"] == pytest.approx(-2.0)
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_single_missing_15m_candle_after_last_recovers_when_flat(tmp_path):
+    exchange = Exchange()
+    state = PaperState(tmp_path / "single_gap.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        first_candle = state.data["candle"]
+        state.data["position"] = None
+        state.save()
+
+        # Omit exactly one 15m candle right after `last` (+900_000 missing).
+        gap_candle_1 = [first_candle + 2 * 900_000, 110, 111, 109, 110, 1]
+        gap_candle_2 = [first_candle + 3 * 900_000, 110, 111, 109, 110, 1]
+        exchange.trigger = exchange.trigger + [gap_candle_1, gap_candle_2]
+
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["recovery_halt"] is True
+        assert state.data["candle"] == gap_candle_2[0]
+        assert state.data["position"] is None
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_single_missing_15m_candle_with_open_position_halts_with_runtime_error(tmp_path):
+    exchange = Exchange()
+    state = PaperState(tmp_path / "open_single_gap.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["position"] is not None
+        first_candle = state.data["candle"]
+
+        # Omit exactly one 15m candle right after `last` while holding an open position.
+        gap_candle = [first_candle + 2 * 900_000, 110, 111, 109, 110, 1]
+        exchange.trigger = exchange.trigger + [gap_candle]
+
+        with pytest.raises(RuntimeError, match="history"):
+            paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["recovery_halt"] is True
+        assert (
+            state.db.execute(
+                "SELECT COUNT(*) FROM events WHERE event='gap_warning'"
+            ).fetchone()[0]
+            == 1
+        )
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_funding_induced_insolvency_forces_immediate_liquidation(tmp_path):
+    slot_8h = 1_700_035_200_000  # Exact 8h UTC boundary
+    assert slot_8h % FUNDING_INTERVAL_MS == 0
+
+    exchange = Exchange()
+    # Entry closes at slot_8h - 900_000 (07:45 UTC); next candle closes at slot_8h (08:00 UTC).
+    exchange.trigger = turn_up(slot_8h - 23 * 900_000)
+    state = PaperState(tmp_path / "funding_insolvent.db", ["test"], 1_000)
+    try:
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        pos = state.data["position"]
+        assert pos is not None
+        assert pos["stop_price"] < 109.0
+        assert pos["liquidation_price"] < 109.0
+
+        # Next candle stays well above stop & liquidation prices, but huge negative funding drains equity <= 0.
+        next_ts = state.data["candle"] + 900_000
+        assert next_ts + 900_000 == slot_8h
+        exchange.trigger = exchange.trigger + [[next_ts, 110.0, 111.0, 109.5, 110.0, 2]]
+        exchange.fetch_funding_rate_history = lambda *a, **kw: [
+            {"timestamp": slot_8h + 5, "fundingRate": 50.0, "info": {"markPrice": "110"}}
+        ]
+
+        paper_step(exchange, state, args(), StrategyConfig(), RiskConfig(), complete_assessment)
+        assert state.data["position"] is None
+        assert state.data["bankrupt"] is True
+        assert state.data["daily"]["halted"] is True
+        assert state.data["daily"]["halt_reason"] == "account insolvent"
+        assert state.data["trades"][-1]["reason"] == "approximate liquidation crossed"
     finally:
         state.db.close()
         state.lock.close()
@@ -7801,7 +8177,7 @@ def run(exchange, state):
 def test_actual_paper_database_in_http_dashboard(tmp_path, monkeypatch):
     exchange, state = entered(tmp_path)
     monkeypatch.setattr(web_app, 'discover_databases', lambda *a: [tmp_path / 'btc.sqlite3'])
-    with TestClient(web_app.app) as client:
+    with TestClient(web_app.app, base_url="http://127.0.0.1:8080") as client:
         response = client.get('/api/dashboard')
         event = response.json()['accounts'][0]['recent_events'][0]['payload']
         assert event['price'] == state.data['position']['entry_price']
@@ -8265,12 +8641,28 @@ def test_child_env_whitelist_strips_secrets():
     assert "RANDOM_SECRET" not in env
 
 
-def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
+def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path, monkeypatch):
+    spawn_count = [0]
+
+    def _ordered_command(symbol, pair, db_path):
+        spawn_count[0] += 1
+        if spawn_count[0] == 1:
+            return _slow_stop_command(symbol, pair, db_path)
+        return _sleep_command(symbol, pair, db_path)
+
     manager = PaperRunnerManager(
         lambda: tmp_path / "data",
-        command_builder=_slow_stop_command,
+        command_builder=_ordered_command,
     )
     errors = []
+    stop_in_progress = threading.Event()
+    orig_close_stdin = PaperRunnerManager._close_stdin
+
+    def _signaling_close_stdin(process):
+        stop_in_progress.set()
+        return orig_close_stdin(process)
+
+    monkeypatch.setattr(manager, "_close_stdin", _signaling_close_stdin)
     try:
         manager.start(["BTC"])
         status_durations = []
@@ -8283,7 +8675,7 @@ def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
 
         def _start_worker():
             try:
-                time.sleep(0.05)
+                assert stop_in_progress.wait(timeout=5.0)
                 manager.start(["BTC"])
             except Exception as err:
                 errors.append(err)
@@ -8294,7 +8686,7 @@ def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
         t_start.start()
 
         # status() must remain non-blocking while stop() is waiting on the child process.
-        time.sleep(0.08)
+        assert stop_in_progress.wait(timeout=5.0)
         t0 = time.monotonic()
         snap = manager.status()
         status_durations.append(time.monotonic() - t0)
@@ -8304,6 +8696,9 @@ def test_runner_concurrent_stop_start_and_nonblocking_status(tmp_path):
         t_start.join(timeout=10.0)
         assert not errors
         assert status_durations[0] < 0.2
+        final = manager.status()
+        assert final["workers"]["BTC"]["state"] == "running"
+        assert final["running_symbols"] == ["BTC"]
     finally:
         manager.stop_all()
 
@@ -8438,6 +8833,103 @@ def test_web_app_runner_endpoints_and_security_guards(tmp_path, monkeypatch):
         with pytest.raises(HTTPException) as ro_err:
             web_app.runner_start_api(_fake_request("127.0.0.1"))
         assert ro_err.value.status_code == 403
+    finally:
+        manager.stop_all()
+
+
+def test_http_layer_runner_start_security_guards(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    manager = PaperRunnerManager(
+        lambda: tmp_path / "data",
+        enabled_getter=web_app._runner_enabled,
+        command_builder=_sleep_command,
+    )
+    monkeypatch.setattr(web_app, "runner_manager", manager)
+    monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PAPER_RUNNER_ENABLED", "true")
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+
+    valid_headers = {
+        "Origin": "http://127.0.0.1:8080",
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+        "X-CoinPilot-Token": web_app.RUNNER_CONTROL_TOKEN,
+    }
+
+    try:
+        with TestClient(
+            web_app.app,
+            base_url="http://127.0.0.1:8080",
+            client=("127.0.0.1", 50000),
+        ) as client:
+            # 1) Bad Host blocked globally with 403.
+            bad_host = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "Host": "evil.com:8080"},
+            )
+            assert bad_host.status_code == 403
+            assert "Host" in bad_host.json()["detail"]
+
+            # 2) Forwarded / X-Forwarded-* blocked with 403.
+            for fwd in (
+                {"X-Forwarded-For": "127.0.0.1"},
+                {"Forwarded": "for=127.0.0.1"},
+            ):
+                bad_fwd = client.post(
+                    "/api/runner/start",
+                    json={"symbols": ["BTC"]},
+                    headers={**valid_headers, **fwd},
+                )
+                assert bad_fwd.status_code == 403
+                assert "Forwarded" in bad_fwd.json()["detail"]
+
+            # 3) Cross-origin / bad Origin blocked with 403.
+            bad_origin = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "Origin": "http://evil.com"},
+            )
+            assert bad_origin.status_code == 403
+            assert "Origin" in bad_origin.json()["detail"]
+
+            bad_sfs = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "Sec-Fetch-Site": "cross-site"},
+            )
+            assert bad_sfs.status_code == 403
+            assert "same-origin" in bad_sfs.json()["detail"]
+
+            # 4) Missing / wrong CSRF token blocked with 403.
+            no_csrf_headers = {
+                k: v for k, v in valid_headers.items() if k != "X-CoinPilot-Token"
+            }
+            no_csrf = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers=no_csrf_headers,
+            )
+            assert no_csrf.status_code == 403
+            assert "X-CoinPilot-Token" in no_csrf.json()["detail"]
+
+            bad_csrf = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers={**valid_headers, "X-CoinPilot-Token": "wrong-token"},
+            )
+            assert bad_csrf.status_code == 403
+            assert "X-CoinPilot-Token" in bad_csrf.json()["detail"]
+
+            # 5) Valid loopback request succeeds over HTTP layer.
+            ok = client.post(
+                "/api/runner/start",
+                json={"symbols": ["BTC"]},
+                headers=valid_headers,
+            )
+            assert ok.status_code == 200
+            assert ok.json()["workers"]["BTC"]["state"] == "running"
     finally:
         manager.stop_all()
 
@@ -9031,6 +9523,64 @@ def test_openapi_disabled_and_static_assets_exist():
     html = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
     assert 'max="2"' in html
     assert "1~2x" in html
+    js = (STATIC_DIRECTORY / "app.js").read_text(encoding="utf-8")
+    assert "로컬(127.0.0.1) 직접 접속 시에만 실행 제어 가능" in js
+
+
+def test_global_host_header_blocks_dns_rebinding_on_dashboard(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import web_app
+
+    state = make_database(tmp_path / "btc-v1.sqlite3")
+    monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    assert "testserver" not in web_app._allowed_hosts()
+    try:
+        with TestClient(web_app.app, base_url="http://127.0.0.1:8080") as client:
+            ok = client.get("/api/dashboard")
+            assert ok.status_code == 200
+            assert ok.json()["accounts"][0]["symbol"] == "BTC"
+
+            blocked = client.get("/api/dashboard", headers={"Host": "evil.com:8080"})
+            assert blocked.status_code == 403
+            assert blocked.headers["x-content-type-options"] == "nosniff"
+
+            blocked_ts = client.get("/api/dashboard", headers={"Host": "testserver"})
+            assert blocked_ts.status_code == 403
+    finally:
+        state.db.close()
+        state.lock.close()
+
+
+def test_allowed_hosts_env_permits_external_read_without_control_token(
+    tmp_path, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    import web_app
+
+    state = make_database(tmp_path / "btc-v1.sqlite3")
+    monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPER_RUNNER_ENABLED", "true")
+    monkeypatch.setenv("ALLOWED_HOSTS", "127.0.0.1,my-node.ts.net")
+    try:
+        with TestClient(
+            web_app.app,
+            base_url="http://127.0.0.1:8080",
+            client=("127.0.0.1", 50000),
+        ) as client:
+            allowed = client.get(
+                "/api/dashboard", headers={"Host": "my-node.ts.net"}
+            )
+            assert allowed.status_code == 200
+            body = allowed.json()
+            assert body["accounts"][0]["symbol"] == "BTC"
+            assert body["control_token"] is None
+
+            blocked = client.get("/api/dashboard", headers={"Host": "evil.com"})
+            assert blocked.status_code == 403
+    finally:
+        state.db.close()
+        state.lock.close()
 
 
 ================================================================================
@@ -9093,7 +9643,19 @@ RUN --mount=type=secret,id=proxy_ca \
     && mkdir -p /data /backups \
     && chown -R paperbot:paperbot /app /data /backups
 
-COPY --chown=paperbot:paperbot *.py ./
+COPY --chown=paperbot:paperbot \
+    connectivity.py \
+    futures_paper.py \
+    futures_risk.py \
+    futures_strategy.py \
+    futures_system.py \
+    market_evidence.py \
+    paper_data.py \
+    paper_runner.py \
+    state_resources.py \
+    trade_checklist.py \
+    web_app.py \
+    ./
 COPY --chown=paperbot:paperbot static ./static
 
 USER paperbot
@@ -9210,6 +9772,7 @@ services:
     environment:
       PAPER_DATA_DIR: /data
       PAPER_RUNNER_ENABLED: "false"
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-127.0.0.1,localhost,::1}"
     volumes:
       - paper-data:/data
     ports:

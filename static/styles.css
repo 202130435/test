@@ -677,6 +677,259 @@ td.reason-cell {
   display: none;
 }
 
+.analytics-row {
+  margin-top: 16px;
+}
+
+.period-svg {
+  width: 100%;
+  height: 225px;
+  display: block;
+  overflow: visible;
+}
+
+.period-grid {
+  stroke: #1e293b;
+  stroke-dasharray: 3 4;
+  stroke-width: 1;
+}
+
+.period-zero {
+  stroke: #475569;
+  stroke-width: 1.2;
+}
+
+.period-axis-text {
+  fill: #93a3bc;
+  font-size: 11px;
+}
+
+.period-bar-pos {
+  fill: var(--green);
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.period-bar-neg {
+  fill: var(--red);
+  opacity: 0.85;
+  cursor: pointer;
+}
+
+.period-bar-pos:hover,
+.period-bar-neg:hover {
+  opacity: 1;
+}
+
+.period-line {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.period-dot {
+  fill: var(--blue);
+  stroke: var(--bg);
+  stroke-width: 1.8;
+  cursor: pointer;
+}
+
+.period-legend {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.legend-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.sw-pos {
+  background: var(--green);
+}
+
+.sw-neg {
+  background: var(--red);
+}
+
+.sw-line {
+  background: var(--blue);
+  border-radius: 99px;
+}
+
+.detail-bar {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--panel-soft);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.detail-bar b {
+  color: var(--text);
+}
+
+.cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cal-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cal-btn:hover {
+  background: #1f2d47;
+}
+
+.cal-title {
+  font-weight: 700;
+  font-size: 13px;
+  min-width: 86px;
+  text-align: center;
+}
+
+.cal-month-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--panel-soft);
+  border: 1px solid var(--line);
+}
+
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  margin-bottom: 5px;
+}
+
+.cal-weekdays div {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 2px 0;
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.cal-day {
+  min-height: 54px;
+  border-radius: 9px;
+  padding: 4px 5px;
+  background: var(--panel-soft);
+  border: 1px solid rgba(36, 48, 71, 0.8);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: border-color 0.12s ease;
+}
+
+.cal-day:hover {
+  border-color: #4b638f;
+}
+
+.cal-day.empty {
+  background: transparent;
+  border-color: transparent;
+  cursor: default;
+}
+
+.cal-day.today {
+  border-color: var(--blue);
+}
+
+.cal-day.selected {
+  border-color: #e2e8f0;
+  box-shadow: 0 0 0 1px #e2e8f0;
+}
+
+.cal-day.pos-1 {
+  background: rgba(45, 212, 167, 0.12);
+  border-color: rgba(45, 212, 167, 0.35);
+}
+
+.cal-day.pos-2 {
+  background: rgba(45, 212, 167, 0.22);
+  border-color: rgba(45, 212, 167, 0.55);
+}
+
+.cal-day.pos-3 {
+  background: rgba(45, 212, 167, 0.34);
+  border-color: rgba(45, 212, 167, 0.78);
+}
+
+.cal-day.neg-1 {
+  background: rgba(251, 113, 133, 0.12);
+  border-color: rgba(251, 113, 133, 0.35);
+}
+
+.cal-day.neg-2 {
+  background: rgba(251, 113, 133, 0.22);
+  border-color: rgba(251, 113, 133, 0.55);
+}
+
+.cal-day.neg-3 {
+  background: rgba(251, 113, 133, 0.34);
+  border-color: rgba(251, 113, 133, 0.78);
+}
+
+.cal-num {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+}
+
+.cal-cnt {
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.cal-pct {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.cal-usd {
+  font-size: 10px;
+  color: var(--muted);
+}
+
 @media (max-width: 1024px) {
   .summary-strip {
     grid-template-columns: repeat(2, 1fr);

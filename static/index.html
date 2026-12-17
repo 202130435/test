@@ -124,6 +124,43 @@
       </section>
     </div>
 
+    <div class="two-col analytics-row">
+      <section class="section">
+        <div class="section-head">
+          <h2>기간별 수익률 차트</h2>
+          <div class="tab-group small" id="period-tabs" aria-label="수익률 기간">
+            <button type="button" class="tab-btn" data-period="hourly">시간별</button>
+            <button type="button" class="tab-btn active" data-period="daily">일별</button>
+            <button type="button" class="tab-btn" data-period="monthly">월별</button>
+          </div>
+        </div>
+        <div class="chart-box" id="period-chart"></div>
+        <div class="period-legend">
+          <span><i class="legend-swatch sw-pos"></i>기간 수익</span>
+          <span><i class="legend-swatch sw-neg"></i>기간 손실</span>
+          <span><i class="legend-swatch sw-line"></i>누적 수익률(%)</span>
+        </div>
+        <div class="detail-bar" id="period-detail">차트의 막대나 점에 마우스를 올리면 상세 수익률이 표시됩니다.</div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>수익률 캘린더 (KST)</h2>
+          <div class="cal-nav">
+            <span class="cal-month-badge" id="cal-month-total">-</span>
+            <button type="button" class="cal-btn" id="cal-prev" aria-label="이전 달">◀</button>
+            <span class="cal-title" id="cal-title">-</span>
+            <button type="button" class="cal-btn" id="cal-next" aria-label="다음 달">▶</button>
+          </div>
+        </div>
+        <div class="cal-weekdays">
+          <div>일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div>토</div>
+        </div>
+        <div class="cal-grid" id="pnl-calendar"></div>
+        <div class="detail-bar" id="cal-detail">날짜를 클릭하면 해당 일자의 손익과 승률을 볼 수 있습니다.</div>
+      </section>
+    </div>
+
     <section class="section">
       <div class="section-head">
         <h2>최근 청산 거래</h2>

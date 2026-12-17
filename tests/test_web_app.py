@@ -524,3 +524,62 @@ def test_allowed_hosts_env_permits_external_read_without_control_token(
     finally:
         state.db.close()
         state.lock.close()
+
+
+def test_summarize_period_returns_kst_buckets_and_calendar():
+    from web_app import summarize_period_returns
+
+    # 2026-11-30 10:00 KST, 2026-11-30 12:00 KST, 2026-12-01 10:00 KST
+    trades = [
+        {"closed_at": 1796000400000, "net_pnl": 20.0},
+        {"closed_at": 1796007600000, "net_pnl": -10.0},
+        {"closed_at": 1796086800000, "net_pnl": 15.0},
+    ]
+    perf = summarize_period_returns(trades, 1000.0)
+
+    assert len(perf["series"]["hourly"]) == 3
+    assert [p["key"] for p in perf["series"]["daily"]] == ["2026-11-30", "2026-12-01"]
+    assert [p["return_pct"] for p in perf["series"]["daily"]] == [1.0, 1.5]
+    assert [p["cumulative_return_pct"] for p in perf["series"]["daily"]] == [1.0, 2.5]
+    assert [p["key"] for p in perf["series"]["monthly"]] == ["2026-11", "2026-12"]
+    assert perf["calendar"]["months"] == ["2026-11", "2026-12"]
+    assert perf["calendar"]["days"]["2026-11-30"]["trades"] == 2
+    assert perf["calendar"]["days"]["2026-11-30"]["wins"] == 1
+    assert perf["calendar"]["days"]["2026-12-01"]["net_pnl"] == 15.0
+
+
+def test_dashboard_api_includes_analytics_and_strict_csp_assets(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    import web_app
+
+    html = (STATIC_DIRECTORY / "index.html").read_text(encoding="utf-8")
+    js = (STATIC_DIRECTORY / "app.js").read_text(encoding="utf-8")
+    assert "style=" not in html
+    assert "onclick=" not in html
+    assert "style=" not in js
+    assert "onclick=" not in js
+    assert 'id="period-chart"' in html
+    assert 'id="pnl-calendar"' in html
+
+    state = make_database(tmp_path / "btc-v1.sqlite3")
+    monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path))
+    try:
+        with TestClient(web_app.app, base_url="http://127.0.0.1:8080") as client:
+            page = client.get("/")
+            assert page.status_code == 200
+            csp = page.headers["content-security-policy"]
+            assert "style-src 'self'" in csp
+            assert "script-src 'self'" in csp
+            assert "unsafe-inline" not in csp
+
+            resp = client.get("/api/dashboard")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert "analytics" in body
+            assert "ALL" in body["analytics"]
+            assert "BTC" in body["analytics"]
+            assert len(body["analytics"]["BTC"]["series"]["daily"]) == 1
+            assert len(body["analytics"]["ALL"]["calendar"]["days"]) == 1
+    finally:
+        state.db.close()
+        state.lock.close()

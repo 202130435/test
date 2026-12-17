@@ -2,7 +2,7 @@
 
 import atexit
 from contextlib import asynccontextmanager, closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import math
@@ -378,7 +378,83 @@ def _staleness(last_candle, now_seconds=None):
     return age >= STALE_THRESHOLD_SECONDS, age
 
 
-def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None):
+KST = timezone(timedelta(hours=9))
+
+
+def summarize_period_returns(ordered_trades, initial_capital, *, now_seconds=None):
+    """Aggregate closed trades into KST hourly/daily/monthly return series and calendar."""
+    capital = float(initial_capital) if initial_capital and initial_capital > 0 else 1000.0
+    sorted_trades = sorted(ordered_trades, key=lambda item: int(item["closed_at"]))
+    buckets = {"hourly": {}, "daily": {}, "monthly": {}}
+
+    for trade in sorted_trades:
+        closed_at = int(trade["closed_at"])
+        net_pnl = float(trade["net_pnl"])
+        dt = datetime.fromtimestamp(closed_at / 1000.0, tz=timezone.utc).astimezone(KST)
+        keys = (
+            ("hourly", dt.strftime("%Y-%m-%d %H:00"), dt.strftime("%m/%d %H시")),
+            ("daily", dt.strftime("%Y-%m-%d"), dt.strftime("%m/%d")),
+            ("monthly", dt.strftime("%Y-%m"), dt.strftime("%Y.%m")),
+        )
+        for period, key, label in keys:
+            entry = buckets[period].get(key)
+            if entry is None:
+                entry = {"key": key, "label": label, "net_pnl": 0.0, "trades": 0, "wins": 0}
+                buckets[period][key] = entry
+            entry["net_pnl"] += net_pnl
+            entry["trades"] += 1
+            if net_pnl > 0:
+                entry["wins"] += 1
+
+    series = {}
+    for period in ("hourly", "daily", "monthly"):
+        cumulative_pnl = 0.0
+        points = []
+        for key in sorted(buckets[period].keys()):
+            item = buckets[period][key]
+            cumulative_pnl += item["net_pnl"]
+            points.append(
+                {
+                    "key": item["key"],
+                    "label": item["label"],
+                    "net_pnl": round(item["net_pnl"], 4),
+                    "return_pct": round((item["net_pnl"] / capital) * 100.0, 3),
+                    "cumulative_pnl": round(cumulative_pnl, 4),
+                    "cumulative_return_pct": round((cumulative_pnl / capital) * 100.0, 3),
+                    "trades": item["trades"],
+                    "wins": item["wins"],
+                }
+            )
+        series[period] = points
+
+    days = {}
+    months_set = set()
+    for point in series["daily"]:
+        days[point["key"]] = {
+            "net_pnl": point["net_pnl"],
+            "return_pct": point["return_pct"],
+            "trades": point["trades"],
+            "wins": point["wins"],
+        }
+        months_set.add(point["key"][:7])
+
+    now_dt = (
+        datetime.fromtimestamp(float(now_seconds), tz=timezone.utc).astimezone(KST)
+        if now_seconds is not None
+        else datetime.now(KST)
+    )
+    months = sorted(months_set) if months_set else [now_dt.strftime("%Y-%m")]
+    return {
+        "initial_capital": round(capital, 2),
+        "series": series,
+        "calendar": {
+            "months": months,
+            "days": days,
+        },
+    }
+
+
+def _read_dashboard_with_trades(path, recent_limit=RECENT_LIMIT, *, now_seconds=None):
     """Read one database without acquiring the trader's exclusive lock."""
     if not 1 <= recent_limit <= 100:
         raise ValueError("recent_limit must be between 1 and 100")
@@ -469,7 +545,7 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None
     risk_summary = _risk_summary(state, initial_capital)
     symbol = _symbol_from_identity(state.get("identity"), source.stem)
 
-    return {
+    account = {
         "id": source.stem,
         "symbol": symbol,
         "balance": state.get("balance", 0),
@@ -487,6 +563,15 @@ def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None
         "recent_events": events,
         "recent_trades": trades,
     }
+    return account, ordered_trades
+
+
+def read_dashboard_database(path, recent_limit=RECENT_LIMIT, *, now_seconds=None):
+    """Read one database without acquiring the trader's exclusive lock."""
+    account, _ = _read_dashboard_with_trades(
+        path, recent_limit, now_seconds=now_seconds
+    )
+    return account
 
 
 def discover_databases(data_directory=None):
@@ -559,17 +644,38 @@ def build_dashboard(
     recent_limit=RECENT_LIMIT,
     *,
     include_control_token=True,
+    now_seconds=None,
 ):
     accounts = []
     errors = []
+    analytics = {}
+    combined_trades = []
+    combined_capital = 0.0
+
     for path in discover_databases(data_directory):
         try:
-            accounts.append(read_dashboard_database(path, recent_limit))
+            account, ordered_trades = _read_dashboard_with_trades(
+                path, recent_limit, now_seconds=now_seconds
+            )
+            accounts.append(account)
+            combined_trades.extend(ordered_trades)
+            combined_capital += float(account.get("initial_capital") or 0.0)
+            analytics[account["symbol"]] = summarize_period_returns(
+                ordered_trades,
+                account.get("initial_capital") or 1000.0,
+                now_seconds=now_seconds,
+            )
         except (OSError, sqlite3.Error, ValueError, json.JSONDecodeError):
             logger.exception("Cannot read dashboard database %s", path.name)
             errors.append(
                 {"database": path.name, "error": "데이터베이스를 읽지 못했습니다."}
             )
+
+    analytics["ALL"] = summarize_period_returns(
+        combined_trades,
+        combined_capital if combined_capital > 0 else 1000.0,
+        now_seconds=now_seconds,
+    )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "control_token": (
@@ -579,6 +685,7 @@ def build_dashboard(
         ),
         "runner": runner_manager.status(),
         "summary": _build_summary(accounts),
+        "analytics": analytics,
         "accounts": accounts,
         "errors": errors,
     }

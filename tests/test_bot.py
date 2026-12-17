@@ -172,6 +172,7 @@ def test_offline_ccxt_binance_market_buy_with_cost_payload():
                 'swap': False,
                 'future': False,
                 'option': False,
+                'inverse': False,
                 'type': 'spot',
                 'precision': {'amount': 0.00001, 'price': 0.01, 'cost': 0.01},
                 'limits': {'amount': {'min': 0.0001}, 'cost': {'min': 5.0}},

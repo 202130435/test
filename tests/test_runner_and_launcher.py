@@ -521,7 +521,61 @@ def test_launcher_is_server_running_checks_service_identifier(monkeypatch):
 
 def test_one_click_launcher_scripts_exist():
     bat = (BASE_DIR / "start.bat").read_text(encoding="utf-8")
+    demo_bat = (BASE_DIR / "start_demo.bat").read_text(encoding="utf-8")
     cmd = (BASE_DIR / "start.command").read_text(encoding="utf-8")
     assert ".installed" in bat and "portalocker" in bat
+    assert "start.bat" in demo_bat and "--demo" in demo_bat and "errorlevel 1" in demo_bat
     assert ".installed" in cmd and "portalocker" in cmd
     assert (BASE_DIR / "launcher.py").is_file()
+
+
+def test_launcher_demo_mode_presentation_safeguards(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    uvicorn_calls = []
+    start_calls = []
+    monkeypatch.setenv("PAPER_RUNNER_ENABLED", "true")
+    monkeypatch.setattr(launcher, "is_server_running", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        launcher.uvicorn,
+        "run",
+        lambda app_obj, **kwargs: uvicorn_calls.append(kwargs),
+    )
+    monkeypatch.setattr(
+        web_app.runner_manager,
+        "start",
+        lambda *a, **kw: start_calls.append((a, kw)),
+    )
+
+    demo_dir = tmp_path / "demo_data"
+    rc = launcher.main(
+        ["--demo", "--auto-start", "--no-browser", "--data-dir", str(demo_dir)]
+    )
+    assert rc == 0
+    assert uvicorn_calls == [{"host": "127.0.0.1", "port": 8081, "log_level": "warning"}]
+    # Runner must be forcibly disabled and never started in --demo mode.
+    assert web_app._runner_enabled() is False
+    assert start_calls == []
+    assert (demo_dir / "btc-v1.sqlite3").is_file()
+    assert (demo_dir / "eth-v1.sqlite3").is_file()
+    assert (demo_dir / "sol-v1.sqlite3").is_file()
+
+    # Dashboard API serves demo DBs as fresh ("정상"), non-stale, runner disabled, with multi-month analytics.
+    with TestClient(web_app.app, base_url="http://127.0.0.1:8081") as client:
+        resp = client.get("/api/dashboard")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["control_token"] is None
+        assert body["runner"]["enabled"] is False
+        assert body["errors"] == []
+        assert len(body["accounts"]) == 3
+        assert body["summary"]["stale_or_halted_accounts"] == 0
+        for acc in body["accounts"]:
+            assert acc["is_stale"] is False
+            assert acc["risk_summary"]["halted"] is False
+        all_analytics = body["analytics"]["ALL"]
+        assert len(all_analytics["series"]["hourly"]) >= 10
+        assert len(all_analytics["series"]["daily"]) >= 10
+        assert len(all_analytics["series"]["monthly"]) >= 2
+        assert len(all_analytics["calendar"]["months"]) >= 2
+        assert len(all_analytics["calendar"]["days"]) >= 10

@@ -6,6 +6,9 @@ const MAX_SVG_CIRCLES = 60;
 const uiState = {
   selectedSymbol: "ALL",
   selectedEvent: "ALL",
+  selectedPeriod: "daily",
+  calMonth: null,
+  selectedDay: null,
   latestData: null,
   controlToken: null,
   calcTimer: null,
@@ -30,6 +33,11 @@ const money = (value) =>
         maximumFractionDigits: 2,
       });
 
+const signedMoney = (value) =>
+  value == null || Number.isNaN(Number(value))
+    ? "-"
+    : `${Number(value) > 0 ? "+" : ""}${money(value)}`;
+
 const priceFmt = (value) => {
   if (value == null || Number.isNaN(Number(value))) return "-";
   const num = Number(value);
@@ -44,6 +52,11 @@ const pct = (value) =>
   value == null || Number.isNaN(Number(value))
     ? "-"
     : `${Number(value).toFixed(2)}%`;
+
+const signedPct = (value) =>
+  value == null || Number.isNaN(Number(value))
+    ? "-"
+    : `${Number(value) > 0 ? "+" : ""}${Number(value).toFixed(2)}%`;
 
 const when = (value) =>
   value ? new Date(Number(value)).toLocaleString("ko-KR") : "-";
@@ -411,6 +424,232 @@ function renderRunner(runner) {
   }
 }
 
+function currentKstDate() {
+  const now = new Date(Date.now() + 9 * 3600 * 1000);
+  return now.toISOString().slice(0, 10);
+}
+
+function activeAnalytics(data) {
+  if (!data || !data.analytics) return null;
+  return data.analytics[uiState.selectedSymbol] || data.analytics.ALL || null;
+}
+
+function renderPeriodChart(data) {
+  const container = document.querySelector("#period-chart");
+  const detail = document.querySelector("#period-detail");
+  if (!container || !detail) return;
+
+  const perf = activeAnalytics(data);
+  const points = (perf && perf.series && perf.series[uiState.selectedPeriod]) || [];
+  if (!points.length) {
+    container.innerHTML =
+      '<div class="empty">아직 청산된 거래가 없어 기간별 차트가 비어 있습니다.</div>';
+    detail.textContent = "표시할 청산 데이터가 없습니다.";
+    return;
+  }
+
+  const width = 620;
+  const height = 225;
+  const padL = 52;
+  const padR = 16;
+  const padT = 16;
+  const padB = 30;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const allVals = [
+    0,
+    ...points.map((p) => Number(p.return_pct || 0)),
+    ...points.map((p) => Number(p.cumulative_return_pct || 0)),
+  ];
+  let maxVal = Math.max(...allVals);
+  let minVal = Math.min(...allVals);
+  if (maxVal === minVal) {
+    maxVal += 1;
+    minVal -= 1;
+  }
+  const margin = (maxVal - minVal) * 0.14;
+  maxVal += margin;
+  minVal -= margin;
+  const yOf = (val) => padT + ((maxVal - val) / (maxVal - minVal)) * plotH;
+  const zeroY = yOf(0);
+
+  const stepX = plotW / points.length;
+  const barW = Math.min(32, Math.max(8, stepX * 0.56));
+  const labelEvery = Math.max(1, Math.ceil(points.length / 7));
+
+  const parts = [
+    `<svg class="period-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="기간별 수익률 차트">`,
+  ];
+
+  [maxVal, (maxVal + minVal) / 2, 0, minVal].forEach((val) => {
+    const y = yOf(val);
+    const cls = val === 0 ? "period-zero" : "period-grid";
+    parts.push(
+      `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" class="${cls}"></line>`
+    );
+    parts.push(
+      `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="period-axis-text">${val === 0 ? "0%" : esc(signedPct(val))}</text>`
+    );
+  });
+
+  const lineCoords = [];
+  points.forEach((p, idx) => {
+    const cx = padL + stepX * idx + stepX / 2;
+    const retVal = Number(p.return_pct || 0);
+    const by = yOf(retVal);
+    const top = Math.min(by, zeroY);
+    const barH = Math.max(2, Math.abs(zeroY - by));
+    const cls = retVal >= 0 ? "period-bar-pos" : "period-bar-neg";
+    parts.push(
+      `<rect x="${(cx - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="4" class="${cls}" data-idx="${idx}"></rect>`
+    );
+    lineCoords.push(
+      `${cx.toFixed(1)},${yOf(Number(p.cumulative_return_pct || 0)).toFixed(1)}`
+    );
+    if (idx % labelEvery === 0 || idx === points.length - 1) {
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${height - 8}" text-anchor="middle" class="period-axis-text">${esc(p.label)}</text>`
+      );
+    }
+  });
+
+  if (lineCoords.length >= 2) {
+    parts.push(`<polyline points="${lineCoords.join(" ")}" class="period-line"></polyline>`);
+  }
+  points.forEach((p, idx) => {
+    const cx = padL + stepX * idx + stepX / 2;
+    const cy = yOf(Number(p.cumulative_return_pct || 0));
+    parts.push(
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" class="period-dot" data-idx="${idx}"></circle>`
+    );
+  });
+  parts.push("</svg>");
+  container.innerHTML = parts.join("");
+
+  const showPoint = (idx) => {
+    const p = points[idx];
+    if (!p) return;
+    detail.innerHTML = `<span><b>${esc(p.key)}</b> · 거래 ${Number(p.trades)}회 (${Number(p.wins)}승)</span><span>기간 <b class="${pnlClass(p.return_pct)}">${signedPct(p.return_pct)} (${signedMoney(p.net_pnl)} USDT)</b> · 누적 <b class="${pnlClass(p.cumulative_return_pct)}">${signedPct(p.cumulative_return_pct)}</b></span>`;
+  };
+  showPoint(points.length - 1);
+  container.querySelectorAll("[data-idx]").forEach((el) => {
+    el.addEventListener("mouseenter", () => showPoint(Number(el.dataset.idx)));
+    el.addEventListener("click", () => showPoint(Number(el.dataset.idx)));
+  });
+}
+
+function calIntensityClass(returnPct) {
+  const mag = Math.abs(Number(returnPct || 0));
+  const prefix = Number(returnPct) >= 0 ? "pos-" : "neg-";
+  if (mag >= 0.8) return `${prefix}3`;
+  if (mag >= 0.3) return `${prefix}2`;
+  return `${prefix}1`;
+}
+
+function renderCalendar(data) {
+  const grid = document.querySelector("#pnl-calendar");
+  const title = document.querySelector("#cal-title");
+  const badge = document.querySelector("#cal-month-total");
+  const detail = document.querySelector("#cal-detail");
+  if (!grid || !title || !badge || !detail) return;
+
+  const perf = activeAnalytics(data);
+  const cal = (perf && perf.calendar) || {
+    months: [currentKstDate().slice(0, 7)],
+    days: {},
+  };
+  const months =
+    Array.isArray(cal.months) && cal.months.length
+      ? cal.months
+      : [currentKstDate().slice(0, 7)];
+  if (!uiState.calMonth) {
+    uiState.calMonth = months[months.length - 1];
+  }
+
+  const [year, month] = uiState.calMonth.split("-").map(Number);
+  title.textContent = `${year}년 ${month}월`;
+
+  let monthPnl = 0;
+  let monthTrades = 0;
+  Object.entries(cal.days || {}).forEach(([dayKey, info]) => {
+    if (dayKey.startsWith(`${uiState.calMonth}-`)) {
+      monthPnl += Number(info.net_pnl || 0);
+      monthTrades += Number(info.trades || 0);
+    }
+  });
+  const monthRet =
+    perf && perf.initial_capital ? (monthPnl / Number(perf.initial_capital)) * 100 : 0;
+  badge.className = `cal-month-badge ${monthTrades ? pnlClass(monthPnl) : ""}`;
+  badge.textContent = monthTrades
+    ? `${signedPct(monthRet)} (${signedMoney(monthPnl)})`
+    : "거래 없음";
+
+  const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const todayStr = currentKstDate();
+
+  const cells = [];
+  for (let i = 0; i < firstWeekday; i += 1) {
+    cells.push('<div class="cal-day empty"></div>');
+  }
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const key = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const info = cal.days ? cal.days[key] : null;
+    const classes = ["cal-day"];
+    if (info) classes.push(calIntensityClass(info.return_pct));
+    if (key === todayStr) classes.push("today");
+    if (key === uiState.selectedDay) classes.push("selected");
+    cells.push(`<div class="${classes.join(" ")}" data-day="${key}">
+      <div class="cal-num"><span>${day}</span>${info ? `<span class="cal-cnt">${Number(info.trades)}건</span>` : ""}</div>
+      ${
+        info
+          ? `<div class="cal-pct ${pnlClass(info.return_pct)}">${signedPct(info.return_pct)}</div><div class="cal-usd">${signedMoney(info.net_pnl)}</div>`
+          : '<div class="cal-usd">-</div>'
+      }
+    </div>`);
+  }
+  grid.innerHTML = cells.join("");
+
+  const showDay = (key) => {
+    const info = cal.days && cal.days[key];
+    if (!info) {
+      detail.innerHTML = `<span><b>${esc(key)}</b></span><span>청산된 거래가 없습니다.</span>`;
+      return;
+    }
+    const wr = info.trades ? ((Number(info.wins) / Number(info.trades)) * 100).toFixed(0) : "0";
+    detail.innerHTML = `<span><b>${esc(key)}</b> · 거래 ${Number(info.trades)}회 (승률 ${wr}%)</span><span class="${pnlClass(info.net_pnl)}"><b>${signedPct(info.return_pct)} (${signedMoney(info.net_pnl)} USDT)</b></span>`;
+  };
+
+  if (uiState.selectedDay && uiState.selectedDay.startsWith(`${uiState.calMonth}-`)) {
+    showDay(uiState.selectedDay);
+  } else {
+    const monthDays = Object.keys(cal.days || {})
+      .filter((k) => k.startsWith(`${uiState.calMonth}-`))
+      .sort();
+    if (monthDays.length) {
+      showDay(monthDays[monthDays.length - 1]);
+    } else {
+      detail.textContent = `${year}년 ${month}월에는 아직 청산된 거래가 없습니다.`;
+    }
+  }
+
+  grid.querySelectorAll("[data-day]").forEach((el) => {
+    el.addEventListener("click", () => {
+      uiState.selectedDay = el.dataset.day;
+      renderCalendar(data);
+    });
+  });
+}
+
+function shiftCalendarMonth(delta) {
+  const base = uiState.calMonth || currentKstDate().slice(0, 7);
+  const [y, m] = base.split("-").map(Number);
+  const next = new Date(Date.UTC(y, m - 1 + delta, 1));
+  uiState.calMonth = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}`;
+  if (uiState.latestData) renderCalendar(uiState.latestData);
+}
+
 function render(data) {
   uiState.latestData = data;
   uiState.controlToken =
@@ -428,6 +667,8 @@ function render(data) {
   const accounts = filteredAccounts(data);
   renderAccounts(accounts);
   renderPerformanceAndChart(accounts);
+  renderPeriodChart(data);
+  renderCalendar(data);
   renderTables(accounts);
 
   document.querySelector("#errors").innerHTML = (data.errors || [])
@@ -563,6 +804,24 @@ function bindEvents() {
     });
     if (uiState.latestData) render(uiState.latestData);
   });
+
+  const periodTabs = document.querySelector("#period-tabs");
+  if (periodTabs) {
+    periodTabs.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-period]");
+      if (!btn) return;
+      uiState.selectedPeriod = btn.dataset.period;
+      document.querySelectorAll("#period-tabs .tab-btn").forEach((el) => {
+        el.classList.toggle("active", el === btn);
+      });
+      if (uiState.latestData) renderPeriodChart(uiState.latestData);
+    });
+  }
+
+  const calPrev = document.querySelector("#cal-prev");
+  const calNext = document.querySelector("#cal-next");
+  if (calPrev) calPrev.addEventListener("click", () => shiftCalendarMonth(-1));
+  if (calNext) calNext.addEventListener("click", () => shiftCalendarMonth(1));
 
   document.querySelector("#refresh-btn").addEventListener("click", refresh);
   document.querySelector("#runner-start-btn").addEventListener("click", () => controlRunner("start"));

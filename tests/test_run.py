@@ -62,21 +62,24 @@ def test_generate_demo_databases_produces_valid_dashboard_data(tmp_path):
     summary = launcher.generate_demo_databases(demo_dir)
 
     assert set(summary.keys()) == {"BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"}
-    assert summary["BTC/USDT:USDT"]["trades"] == 1
+    assert summary["BTC/USDT:USDT"]["trades"] == 6
     assert summary["BTC/USDT:USDT"]["position"] == "long"
-    assert summary["ETH/USDT:USDT"]["trades"] == 2
-    assert summary["SOL/USDT:USDT"]["trades"] == 1
+    assert summary["ETH/USDT:USDT"]["trades"] == 5
+    assert summary["SOL/USDT:USDT"]["trades"] == 4
 
     # Verify BTC includes a real checklist-blocked event
     with sqlite3.connect(demo_dir / "btc-v1.sqlite3") as db:
         blocked = db.execute("SELECT COUNT(*) FROM events WHERE event='blocked'").fetchone()[0]
     assert blocked >= 1
 
-    # Verify web_app reads all three databases with zero errors
+    # Verify web_app reads all three databases and builds hourly/daily/monthly/calendar analytics
     dashboard = build_dashboard(demo_dir)
     assert dashboard["errors"] == []
     assert len(dashboard["accounts"]) == 3
-    by_symbol = {account["symbol"]: account for account in dashboard["accounts"]}
-    assert by_symbol["BTC"]["closed_net_pnl"] > 0
-    assert by_symbol["SOL"]["closed_net_pnl"] > 0
-    assert len(by_symbol["ETH"]["recent_trades"]) == 2
+    all_perf = dashboard["analytics"]["ALL"]
+    assert all_perf["closed_trades"] == 15
+    assert len(all_perf["series"]["hourly"]) >= 10
+    assert len(all_perf["series"]["daily"]) >= 10
+    assert len(all_perf["series"]["monthly"]) >= 2
+    assert len(all_perf["calendar"]["months"]) >= 2
+    assert len(all_perf["calendar"]["days"]) >= 10

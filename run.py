@@ -153,58 +153,135 @@ class _DemoExchange:
         return {"contractSize": 1, "limits": {"amount": {"min": 0.001}, "cost": {"min": 5}}}
 
 
-def generate_demo_databases(output_dir: Path) -> dict[str, dict[str, float | int | str | None]]:
-    """Generate BTC/ETH/SOL scenario databases using the real futures_paper engine."""
-    from futures_paper import PaperState, TF_MS, paper_step
+def _run_demo_session(
+    state,
+    args,
+    regime: str,
+    base_price: float,
+    closes: list[float],
+    volumes: list[float],
+    session_end_ms: int,
+):
+    from futures_paper import TF_MS, _process_candle
     from futures_risk import RiskConfig
     from futures_strategy import StrategyConfig
+
+    start_ms = session_end_ms - (len(closes) - 1) * TF_MS["15m"]
+    candles = _make_demo_candles(closes, start_ms, TF_MS["15m"], volumes=volumes)
+    strategy_config = StrategyConfig(allow_short=True)
+    risk_config = RiskConfig()
+
+    def macro(iv):
+        end = (session_end_ms // iv) * iv
+        seq = (
+            [base_price * (0.85 + 0.0008 * i) for i in range(220)]
+            if regime == "bull"
+            else [base_price * (1.20 - 0.0008 * i) for i in range(220)]
+        )
+        return _make_demo_candles(seq, end - 220 * iv, iv)
+
+    daily = macro(TF_MS["1d"])
+    four_hour = macro(TF_MS["4h"])
+
+    for end in range(22, len(candles) + 1):
+        sub = candles[:end]
+        exchange = _DemoExchange(regime, base_price, sub, TF_MS)
+        _process_candle(
+            exchange,
+            state,
+            args,
+            strategy_config,
+            risk_config,
+            daily=daily,
+            four_hour=four_hour,
+            trigger=sub,
+            allow_entry=True,
+        )
+
+
+def generate_demo_databases(output_dir: Path) -> dict[str, dict[str, float | int | str | None]]:
+    """Generate multi-day BTC/ETH/SOL scenario databases using the real futures_paper engine."""
+    from futures_paper import PaperState, TF_MS
 
     output_dir = Path(output_dir)
     if output_dir.exists():
         shutil.rmtree(output_dir, ignore_errors=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    scenarios = [
+    now_15m = (int(time.time() * 1000) // TF_MS["15m"]) * TF_MS["15m"]
+    day_ms = TF_MS["1d"]
+    hour_ms = 3_600_000
+
+    # Reusable realistic 15m wave patterns (profit, 1R stop-loss, reduced short, blocked+open)
+    def bull_win(p):
+        c = [p] * 21 + [
+            p * 1.0035, p * 1.011, p * 1.022, p * 1.035, p * 1.048,
+            p * 1.057, p * 1.064, p * 1.048, p * 1.031, p * 1.013,
+        ]
+        v = [100] * 21 + [220] + [110] * 9
+        return c, v
+
+    def bull_stop(p):
+        c = [p] * 21 + [p * 1.0035, p * 0.996]
+        v = [100] * 21 + [220, 110]
+        return c, v
+
+    def bear_win(p):
+        c = [p] * 21 + [
+            p * 0.9964, p * 0.984, p * 0.970, p * 0.954, p * 0.939,
+            p * 0.928, p * 0.950, p * 0.971, p * 0.989,
+        ]
+        v = [100] * 21 + [220] + [110] * 8
+        return c, v
+
+    def bull_blocked_and_open(p):
+        c = (
+            [p] * 21 + [p * 1.0033]  # low volume -> blocked!
+            + [p * 1.001] * 21 + [p * 1.0044, p * 1.011]  # high volume -> open LONG!
+        )
+        v = [100] * 21 + [50] + [100] * 21 + [240, 120]
+        return c, v
+
+    coin_plans = [
         (
             "btc-v1.sqlite3",
             "BTC/USDT:USDT",
-            "bull",
-            45000.0,
-            [45000] * 21
-            + [45160, 45500, 46000, 46600, 47200, 47600, 47900, 47200, 46400, 45600]
-            + [45600] * 21
-            + [45750]
-            + [45650] * 21
-            + [45800, 46100],
-            [100] * 21 + [220] + [110] * 9 + [100] * 21 + [50] + [100] * 21 + [240, 120],
+            [
+                ("bull", 42800.0, *bull_win(42800.0), now_15m - 22 * day_ms - 4 * hour_ms),
+                ("bull", 43500.0, *bull_stop(43500.0), now_15m - 19 * day_ms - 2 * hour_ms),
+                ("bull", 44100.0, *bull_win(44100.0), now_15m - 11 * day_ms - 3 * hour_ms),
+                ("bull", 44600.0, *bull_win(44600.0), now_15m - 7 * day_ms - 5 * hour_ms),
+                ("bull", 45100.0, *bull_stop(45100.0), now_15m - 4 * day_ms - 2 * hour_ms),
+                ("bull", 45000.0, *bull_win(45000.0), now_15m - 1 * day_ms - 3 * hour_ms),
+                ("bull", 45600.0, *bull_blocked_and_open(45600.0), now_15m),
+            ],
         ),
         (
             "eth-v1.sqlite3",
             "ETH/USDT:USDT",
-            "bull",
-            1400.0,
-            [1400] * 21
-            + [1405, 1395]
-            + [1395] * 21
-            + [1401, 1418, 1440, 1465, 1485, 1500, 1470, 1445, 1425, 1410],
-            [100] * 21 + [220, 110] + [100] * 21 + [220] + [110] * 9,
+            [
+                ("bull", 1320.0, *bull_win(1320.0), now_15m - 21 * day_ms - 5 * hour_ms),
+                ("bull", 1350.0, *bull_stop(1350.0), now_15m - 9 * day_ms - 4 * hour_ms),
+                ("bull", 1370.0, *bull_win(1370.0), now_15m - 6 * day_ms - 2 * hour_ms),
+                ("bull", 1400.0, *bull_stop(1400.0), now_15m - 2 * day_ms - 5 * hour_ms),
+                ("bull", 1395.0, *bull_win(1395.0), now_15m - 2 * hour_ms),
+            ],
         ),
         (
             "sol-v1.sqlite3",
             "SOL/USDT:USDT",
-            "bear",
-            56.0,
-            [56.0] * 21 + [55.8, 55.1, 54.3, 53.4, 52.6, 52.0, 53.2, 54.4, 55.4],
-            [100] * 21 + [220] + [110] * 8,
+            [
+                ("bear", 59.0, *bear_win(59.0), now_15m - 20 * day_ms - 3 * hour_ms),
+                ("bear", 58.0, *bear_win(58.0), now_15m - 8 * day_ms - 6 * hour_ms),
+                ("bull", 54.0, *bull_stop(54.0), now_15m - 3 * day_ms - 4 * hour_ms),
+                ("bear", 56.0, *bear_win(56.0), now_15m - 1 * hour_ms),
+            ],
         ),
     ]
 
-    end_ts = (int(time.time() * 1000) // TF_MS["15m"]) * TF_MS["15m"]
     summary: dict[str, dict[str, float | int | str | None]] = {}
 
-    for filename, symbol, regime, base_price, closes, volumes in scenarios:
-        start_ts = end_ts - (len(closes) - 1) * TF_MS["15m"]
-        candles = _make_demo_candles(closes, start_ts, TF_MS["15m"], volumes=volumes)
+    for filename, symbol, sessions in coin_plans:
         identity = [symbol, 1000.0, 2.0, 0.005, 3.0, 0.0005, 0.0005, 0.0003, 1.2, True]
         state = PaperState(output_dir / filename, identity, 1000.0)
         args = types.SimpleNamespace(
@@ -216,15 +293,8 @@ def generate_demo_databases(output_dir: Path) -> dict[str, dict[str, float | int
         )
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                for end in range(22, len(candles) + 1):
-                    exchange = _DemoExchange(regime, base_price, candles[:end], TF_MS)
-                    paper_step(
-                        exchange,
-                        state,
-                        args,
-                        StrategyConfig(allow_short=True),
-                        RiskConfig(),
-                    )
+                for regime, base_price, closes, volumes, end_ms in sessions:
+                    _run_demo_session(state, args, regime, base_price, closes, volumes, end_ms)
             position = state.data.get("position")
             summary[symbol] = {
                 "balance": round(float(state.data["balance"]), 2),

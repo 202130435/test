@@ -10,6 +10,9 @@ const uiState = {
   calMonth: null,
   selectedDay: null,
   calcFilledSymbol: null,
+  fxRate: null,
+  fxInfo: null,
+  lastCalcResult: null,
   latestData: null,
   controlToken: null,
   calcTimer: null,
@@ -38,6 +41,17 @@ const signedMoney = (value) =>
   value == null || Number.isNaN(Number(value))
     ? "-"
     : `${Number(value) > 0 ? "+" : ""}${money(value)}`;
+
+const krw = (usdtValue) => {
+  if (usdtValue == null || Number.isNaN(Number(usdtValue)) || !uiState.fxRate) return "-";
+  return `${Math.round(Number(usdtValue) * uiState.fxRate).toLocaleString("ko-KR")}원`;
+};
+
+const signedKrw = (usdtValue) => {
+  if (usdtValue == null || Number.isNaN(Number(usdtValue)) || !uiState.fxRate) return "-";
+  const won = Math.round(Number(usdtValue) * uiState.fxRate);
+  return `${won > 0 ? "+" : ""}${won.toLocaleString("ko-KR")}원`;
+};
 
 const priceFmt = (value) => {
   if (value == null || Number.isNaN(Number(value))) return "-";
@@ -70,6 +84,17 @@ function filteredAccounts(data) {
   return data.accounts.filter((a) => a.symbol === uiState.selectedSymbol);
 }
 
+function renderFxPill(fx) {
+  const pill = document.querySelector("#fx-pill");
+  if (!pill) return;
+  if (!fx || !fx.rate) {
+    pill.textContent = "환율 정보 없음";
+    return;
+  }
+  const rateText = Math.round(Number(fx.rate)).toLocaleString("ko-KR");
+  pill.textContent = `1 USDT = ${rateText}원 (${fx.source || "환율"})`;
+}
+
 function renderSummary(data) {
   const s = data.summary || {};
   const strip = document.querySelector("#summary-strip");
@@ -77,8 +102,8 @@ function renderSummary(data) {
     ? `${pct(s.overall_win_rate)} (${s.total_winning_trades}승 ${s.total_losing_trades}패)`
     : "-";
   strip.innerHTML = [
-    `<div class="kpi"><span>총 가상 잔고</span><strong>${money(s.total_balance)} USDT</strong></div>`,
-    `<div class="kpi"><span>총 실현 손익</span><strong class="${pnlClass(s.total_closed_net_pnl)}">${money(s.total_closed_net_pnl)} USDT</strong></div>`,
+    `<div class="kpi"><span>총 가상 잔고</span><strong>${money(s.total_balance)} USDT</strong><small class="krw-sub">≈ ${krw(s.total_balance)}</small></div>`,
+    `<div class="kpi"><span>총 실현 손익</span><strong class="${pnlClass(s.total_closed_net_pnl)}">${signedMoney(s.total_closed_net_pnl)} USDT</strong><small class="krw-sub ${pnlClass(s.total_closed_net_pnl)}">≈ ${signedKrw(s.total_closed_net_pnl)}</small></div>`,
     `<div class="kpi"><span>전체 승률</span><strong>${esc(winText)}</strong></div>`,
     `<div class="kpi"><span>활성 포지션</span><strong>${Number(s.active_positions || 0)}개</strong></div>`,
     `<div class="kpi"><span>지연 / 중단 계좌</span><strong class="${s.stale_or_halted_accounts > 0 ? "negative" : ""}">${Number(s.stale_or_halted_accounts || 0)}개</strong></div>`,
@@ -99,8 +124,12 @@ function renderAccounts(accounts) {
       const regime = String(a.regime || "unknown").toLowerCase();
       const risk = a.risk_summary || {};
       const gaugePct = Math.max(0, Math.min(100, Number(risk.daily_loss_pct || 0)));
+      const priceLine =
+        a.latest_price != null && Number(a.latest_price) > 0
+          ? `<div class="price-dual">최신 시세 <b>${priceFmt(a.latest_price)} USDT</b> · <b>${krw(a.latest_price)}</b></div>`
+          : "";
       const posInfo = a.position
-        ? `진입 ${priceFmt(a.position.entry_price)} · 손절 ${priceFmt(a.position.stop_price)} · 수량 ${esc(a.position.quantity)}`
+        ? `진입 ${priceFmt(a.position.entry_price)} (${krw(a.position.entry_price)}) · 손절 ${priceFmt(a.position.stop_price)} · 수량 ${esc(a.position.quantity)}`
         : "현재 보유 포지션 없음";
       const staleBadge = a.is_stale
         ? '<span class="badge stale">지연 경고</span>'
@@ -120,12 +149,14 @@ function renderAccounts(accounts) {
         <div class="balance-block">
           <span>가상 잔고</span>
           <strong>${money(a.balance)} USDT</strong>
+          <small class="krw-sub">≈ ${krw(a.balance)}</small>
         </div>
+        ${priceLine}
         <div class="pos-detail">${posInfo}</div>
         <div class="gauge-block">
           <div class="gauge-head">
             <span>일일 손실 한도 (3R)</span>
-            <span>${money(risk.daily_loss_used)} / ${money(risk.daily_loss_limit)} (${pct(gaugePct)})</span>
+            <span>${money(risk.daily_loss_used)} / ${money(risk.daily_loss_limit)} USDT (${pct(gaugePct)})</span>
           </div>
           <progress class="gauge-progress" max="100" value="${gaugePct.toFixed(1)}"></progress>
         </div>
@@ -265,7 +296,7 @@ function renderPerformanceAndChart(accounts) {
     `<div class="perf-item"><span>누적 수익률</span><b class="${pnlClass(returnPct)}">${pct(returnPct)}</b></div>`,
     `<div class="perf-item"><span>승률</span><b>${totalTrades ? `${pct(winRate)} (${totalWins}승 ${totalLosses}패)` : "-"}</b></div>`,
     `<div class="perf-item"><span>${mddLabel}</span><b class="${worstMddAmt > 0 ? "negative" : ""}">${mddValue}</b></div>`,
-    `<div class="perf-item"><span>누적 수수료</span><b>${money(totalFees)} USDT</b></div>`,
+    `<div class="perf-item"><span>누적 수수료</span><b>${money(totalFees)} USDT <span class="krw-sub">≈ ${krw(totalFees)}</span></b></div>`,
   ].join("");
 
   const curve = buildCombinedCurve(accounts);
@@ -330,15 +361,15 @@ function renderTables(accounts) {
 
   document.querySelector("#trades-count").textContent = `${trades.length}건`;
   document.querySelector("#trades").innerHTML = trades.length
-    ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입가</th><th>청산가</th><th>순손익</th><th>수수료</th><th>펀딩</th><th>사유</th></tr></thead><tbody>${trades
+    ? `<table><thead><tr><th>시간</th><th>종목</th><th>방향</th><th>진입가 (USDT / 원)</th><th>청산가 (USDT / 원)</th><th>순손익 (USDT / 원)</th><th>수수료</th><th>펀딩</th><th>사유</th></tr></thead><tbody>${trades
         .map(
           (t) => `<tr>
         <td>${when(t.closed_at)}</td>
         <td>${esc(t.symbol)}</td>
         <td>${esc(String(t.side || "").toUpperCase())}</td>
-        <td>${priceFmt(t.entry_price)}</td>
-        <td>${priceFmt(t.exit_price)}</td>
-        <td class="${pnlClass(t.net_pnl)}">${money(t.net_pnl)}</td>
+        <td>${priceFmt(t.entry_price)}<span class="calc-krw">${krw(t.entry_price)}</span></td>
+        <td>${priceFmt(t.exit_price)}<span class="calc-krw">${krw(t.exit_price)}</span></td>
+        <td class="${pnlClass(t.net_pnl)}">${signedMoney(t.net_pnl)} USDT<span class="calc-krw">${signedKrw(t.net_pnl)}</span></td>
         <td>${money(t.fees)}</td>
         <td class="${pnlClass(t.funding_pnl ?? 0)}">${money(t.funding_pnl ?? 0)}</td>
         <td class="reason-cell">${esc(t.reason)}</td>
@@ -531,7 +562,7 @@ function renderPeriodChart(data) {
   const showPoint = (idx) => {
     const p = points[idx];
     if (!p) return;
-    detail.innerHTML = `<span><b>${esc(p.key)}</b> · 거래 ${Number(p.trades)}회 (${Number(p.wins)}승)</span><span>기간 <b class="${pnlClass(p.return_pct)}">${signedPct(p.return_pct)} (${signedMoney(p.net_pnl)} USDT)</b> · 누적 <b class="${pnlClass(p.cumulative_return_pct)}">${signedPct(p.cumulative_return_pct)}</b></span>`;
+    detail.innerHTML = `<span><b>${esc(p.key)}</b> · 거래 ${Number(p.trades)}회 (${Number(p.wins)}승)</span><span>기간 <b class="${pnlClass(p.return_pct)}">${signedPct(p.return_pct)} (${signedMoney(p.net_pnl)} USDT / ${signedKrw(p.net_pnl)})</b> · 누적 <b class="${pnlClass(p.cumulative_return_pct)}">${signedPct(p.cumulative_return_pct)}</b></span>`;
   };
   showPoint(points.length - 1);
   container.querySelectorAll("[data-idx]").forEach((el) => {
@@ -583,7 +614,7 @@ function renderCalendar(data) {
     perf && perf.initial_capital ? (monthPnl / Number(perf.initial_capital)) * 100 : 0;
   badge.className = `cal-month-badge ${monthTrades ? pnlClass(monthPnl) : ""}`;
   badge.textContent = monthTrades
-    ? `${signedPct(monthRet)} (${signedMoney(monthPnl)})`
+    ? `${signedPct(monthRet)} (${signedMoney(monthPnl)} USDT / ${signedKrw(monthPnl)})`
     : "거래 없음";
 
   const firstWeekday = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
@@ -619,7 +650,7 @@ function renderCalendar(data) {
       return;
     }
     const wr = info.trades ? ((Number(info.wins) / Number(info.trades)) * 100).toFixed(0) : "0";
-    detail.innerHTML = `<span><b>${esc(key)}</b> · 거래 ${Number(info.trades)}회 (승률 ${wr}%)</span><span class="${pnlClass(info.net_pnl)}"><b>${signedPct(info.return_pct)} (${signedMoney(info.net_pnl)} USDT)</b></span>`;
+    detail.innerHTML = `<span><b>${esc(key)}</b> · 거래 ${Number(info.trades)}회 (승률 ${wr}%)</span><span class="${pnlClass(info.net_pnl)}"><b>${signedPct(info.return_pct)} (${signedMoney(info.net_pnl)} USDT / ${signedKrw(info.net_pnl)})</b></span>`;
   };
 
   if (uiState.selectedDay && uiState.selectedDay.startsWith(`${uiState.calMonth}-`)) {
@@ -673,7 +704,7 @@ function renderCalcQuickFill(data) {
     '<span class="calc-quick-label">최신 시세 불러오기:</span>',
     ...pricedAccounts.map((a) => {
       const activeCls = uiState.calcFilledSymbol === a.symbol ? " active" : "";
-      return `<button type="button" class="quick-price-btn${activeCls}" data-fill-symbol="${esc(a.symbol)}">${esc(a.symbol)} · ${priceFmt(a.latest_price)}</button>`;
+      return `<button type="button" class="quick-price-btn${activeCls}" data-fill-symbol="${esc(a.symbol)}">${esc(a.symbol)} · ${priceFmt(a.latest_price)} USDT / ${krw(a.latest_price)}</button>`;
     }),
   ].join("");
 }
@@ -703,18 +734,38 @@ function applyAccountPriceToCalculator(symbol) {
   if (uiState.latestData) renderCalcQuickFill(uiState.latestData);
   if (noteEl) {
     const dirLabel = side === "short" ? "+2%" : "-2%";
-    noteEl.textContent = `${symbol} 최신 마감 시세(${priceFmt(entry)}) · 잔고(${money(target.balance)} USDT) 반영 완료 (손절가 ${dirLabel} 기본 설정)`;
+    noteEl.textContent = `${symbol} 최신 마감 시세(${priceFmt(entry)} USDT / ${krw(entry)}) · 잔고(${money(target.balance)} USDT / ${krw(target.balance)}) 반영 완료 (손절가 ${dirLabel} 기본 설정)`;
     noteEl.classList.remove("hidden");
   }
   runRiskCalculator();
 }
 
+function renderCalcResult(body) {
+  const resultBox = document.querySelector("#calc-result");
+  if (!resultBox || !body) return;
+  const totalCost = Number(body.estimated_fees) + Number(body.estimated_slippage);
+  resultBox.innerHTML = [
+    `<div class="calc-cell"><span>권장 수량</span><b>${esc(Number(body.quantity).toFixed(6))}</b></div>`,
+    `<div class="calc-cell"><span>손절 거리</span><b>${pct(body.stop_distance_pct)}</b></div>`,
+    `<div class="calc-cell"><span>명목가치</span><b>${money(body.notional)} USDT<span class="calc-krw">≈ ${krw(body.notional)}</span></b></div>`,
+    `<div class="calc-cell"><span>필요 증거금 (${esc(body.leverage)}x)</span><b>${money(body.required_margin)} USDT<span class="calc-krw">≈ ${krw(body.required_margin)}</span></b></div>`,
+    `<div class="calc-cell"><span>1R 허용 손실액</span><b>${money(body.risk_budget)} USDT<span class="calc-krw">≈ ${krw(body.risk_budget)}</span></b></div>`,
+    `<div class="calc-cell"><span>예상 수수료 + 슬리피지</span><b>${money(totalCost)} USDT<span class="calc-krw">≈ ${krw(totalCost)}</span></b></div>`,
+    `<div class="calc-cell"><span>1R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_1r)} USDT<span class="calc-krw">≈ ${krw(body.take_profit_1r)}</span></b></div>`,
+    `<div class="calc-cell"><span>2R / 3R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_2r)} / ${priceFmt(body.take_profit_3r)} USDT<span class="calc-krw">${krw(body.take_profit_2r)} / ${krw(body.take_profit_3r)}</span></b></div>`,
+  ].join("");
+}
+
 function render(data) {
   uiState.latestData = data;
+  uiState.fxInfo = data.fx || null;
+  uiState.fxRate = data.fx && Number(data.fx.rate) > 0 ? Number(data.fx.rate) : null;
   uiState.controlToken =
     typeof data.control_token === "string" && data.control_token
       ? data.control_token
       : null;
+
+  renderFxPill(uiState.fxInfo);
   const pill = document.querySelector("#status-pill");
   const updated = new Date(data.generated_at).toLocaleTimeString("ko-KR");
   const warnCount = Number(data.summary?.stale_or_halted_accounts || 0);
@@ -730,6 +781,9 @@ function render(data) {
   renderPeriodChart(data);
   renderCalendar(data);
   renderTables(accounts);
+  if (uiState.lastCalcResult) {
+    renderCalcResult(uiState.lastCalcResult);
+  }
 
   document.querySelector("#errors").innerHTML = (data.errors || [])
     .map((e) => `<div class="error">${esc(e.database)}: ${esc(e.error)}</div>`)
@@ -816,6 +870,7 @@ async function runRiskCalculator() {
     });
     const body = await response.json();
     if (!response.ok) {
+      uiState.lastCalcResult = null;
       errorBox.textContent = body.detail || "입력값을 확인해 주세요.";
       errorBox.classList.remove("hidden");
       resultBox.innerHTML = "";
@@ -823,16 +878,8 @@ async function runRiskCalculator() {
     }
     errorBox.classList.add("hidden");
     errorBox.textContent = "";
-    resultBox.innerHTML = [
-      `<div class="calc-cell"><span>권장 수량</span><b>${esc(Number(body.quantity).toFixed(6))}</b></div>`,
-      `<div class="calc-cell"><span>손절 거리</span><b>${pct(body.stop_distance_pct)}</b></div>`,
-      `<div class="calc-cell"><span>명목가치</span><b>${money(body.notional)} USDT</b></div>`,
-      `<div class="calc-cell"><span>필요 증거금 (${esc(body.leverage)}x)</span><b>${money(body.required_margin)} USDT</b></div>`,
-      `<div class="calc-cell"><span>1R 허용 손실액</span><b>${money(body.risk_budget)} USDT</b></div>`,
-      `<div class="calc-cell"><span>예상 수수료 + 슬리피지</span><b>${money(Number(body.estimated_fees) + Number(body.estimated_slippage))} USDT</b></div>`,
-      `<div class="calc-cell"><span>1R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_1r)}</b></div>`,
-      `<div class="calc-cell"><span>2R / 3R 익절 참고가 (가격 거리·비용 제외)</span><b class="positive">${priceFmt(body.take_profit_2r)} / ${priceFmt(body.take_profit_3r)}</b></div>`,
-    ].join("");
+    uiState.lastCalcResult = body;
+    renderCalcResult(body);
   } catch (error) {
     errorBox.textContent = `계산 요청 실패: ${error.message}`;
     errorBox.classList.remove("hidden");

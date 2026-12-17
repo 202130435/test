@@ -10,8 +10,11 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import threading
 import time
+import urllib.error
 from urllib.parse import urlsplit
+import urllib.request
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -54,8 +57,106 @@ FALSY_ENV = {"0", "false", "no", "off"}
 DEFAULT_ALLOWED_HOSTS = "127.0.0.1,localhost,::1"
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 RUNNER_CONTROL_TOKEN = secrets.token_urlsafe(32)
+FX_CACHE_TTL_SECONDS = 60.0
+FX_TIMEOUT_SECONDS = 2.0
+DEFAULT_USDT_KRW_RATE = 1400.0
+UPBIT_USDT_KRW_URL = "https://api.upbit.com/v1/ticker?markets=KRW-USDT"
+ER_API_USD_URL = "https://open.er-api.com/v6/latest/USD"
 
 logger = logging.getLogger(__name__)
+_fx_lock = threading.Lock()
+_fx_cache: dict[str, object] = {"expires_at": 0.0, "payload": None}
+
+
+def _fx_enabled() -> bool:
+    raw = os.environ.get("PAPER_FX_ENABLED", "true").strip().lower()
+    return raw not in FALSY_ENV
+
+
+def _default_fx_rate() -> float:
+    raw = os.environ.get("DEFAULT_USDT_KRW_RATE")
+    if raw:
+        try:
+            value = float(raw)
+            if math.isfinite(value) and value > 0:
+                return value
+        except ValueError:
+            pass
+    return DEFAULT_USDT_KRW_RATE
+
+
+def _fetch_json(url: str, timeout: float = FX_TIMEOUT_SECONDS):
+    req = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json", "User-Agent": "CoinPilot-Lab/2.1"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        if response.status != 200:
+            raise OSError(f"HTTP {response.status}")
+        return json.loads(response.read().decode("utf-8", errors="replace"))
+
+
+def _fetch_live_usdt_krw() -> tuple[float, str] | None:
+    try:
+        data = _fetch_json(UPBIT_USDT_KRW_URL)
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            price = float(data[0].get("trade_price") or 0.0)
+            if math.isfinite(price) and price > 0:
+                return price, "Upbit KRW-USDT"
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError, TypeError, json.JSONDecodeError):
+        pass
+
+    try:
+        data = _fetch_json(ER_API_USD_URL)
+        if isinstance(data, dict):
+            rates = data.get("rates")
+            if isinstance(rates, dict):
+                price = float(rates.get("KRW") or 0.0)
+                if math.isfinite(price) and price > 0:
+                    return price, "USD/KRW 환율"
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError, TypeError, json.JSONDecodeError):
+        pass
+
+    return None
+
+
+def get_usdt_krw_rate(*, force_refresh: bool = False) -> dict[str, object]:
+    """Return cached live USDT/KRW rate (Upbit primary, USD/KRW fallback, offline safe)."""
+    now = time.monotonic()
+    with _fx_lock:
+        cached = _fx_cache.get("payload")
+        if not force_refresh and cached is not None and now < float(_fx_cache.get("expires_at") or 0.0):
+            return dict(cached)
+
+    fetched = _fetch_live_usdt_krw() if _fx_enabled() else None
+    updated_at = datetime.now(timezone.utc).isoformat()
+    with _fx_lock:
+        prev = _fx_cache.get("payload")
+        if fetched is not None:
+            rate, source = fetched
+            payload = {
+                "rate": round(rate, 2),
+                "source": source,
+                "live": True,
+                "updated_at": updated_at,
+            }
+        elif isinstance(prev, dict) and _is_positive_number(prev.get("rate")):
+            payload = {
+                "rate": float(prev["rate"]),
+                "source": f"{prev.get('source', '환율')} (캐시)",
+                "live": False,
+                "updated_at": prev.get("updated_at") or updated_at,
+            }
+        else:
+            payload = {
+                "rate": round(_default_fx_rate(), 2),
+                "source": "기준 환율 (오프라인)",
+                "live": False,
+                "updated_at": updated_at,
+            }
+        _fx_cache["payload"] = payload
+        _fx_cache["expires_at"] = time.monotonic() + FX_CACHE_TTL_SECONDS
+        return dict(payload)
 
 
 def _allowed_hosts() -> frozenset[str]:
@@ -689,6 +790,7 @@ def build_dashboard(
     )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "fx": get_usdt_krw_rate(),
         "control_token": (
             RUNNER_CONTROL_TOKEN
             if include_control_token and runner_manager.enabled

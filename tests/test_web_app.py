@@ -564,9 +564,13 @@ def test_dashboard_api_includes_analytics_and_strict_csp_assets(tmp_path, monkey
     assert 'id="period-chart"' in html
     assert 'id="pnl-calendar"' in html
     assert 'id="calc-quick-bar"' in html
+    assert 'id="fx-pill"' in html
 
     state = make_database(tmp_path / "btc-v1.sqlite3")
     monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PAPER_FX_ENABLED", "false")
+    monkeypatch.setitem(web_app._fx_cache, "payload", None)
+    monkeypatch.setitem(web_app._fx_cache, "expires_at", 0.0)
     try:
         with TestClient(web_app.app, base_url="http://127.0.0.1:8080") as client:
             page = client.get("/")
@@ -580,6 +584,7 @@ def test_dashboard_api_includes_analytics_and_strict_csp_assets(tmp_path, monkey
             assert resp.status_code == 200
             body = resp.json()
             assert body["accounts"][0]["latest_price"] == 35_000.0
+            assert body["fx"]["rate"] > 0
             assert "analytics" in body
             assert "ALL" in body["analytics"]
             assert "BTC" in body["analytics"]
@@ -588,3 +593,54 @@ def test_dashboard_api_includes_analytics_and_strict_csp_assets(tmp_path, monkey
     finally:
         state.db.close()
         state.lock.close()
+
+
+def test_usdt_krw_rate_sources_and_offline_fallback(monkeypatch):
+    import web_app
+
+    def reset_cache():
+        web_app._fx_cache["payload"] = None
+        web_app._fx_cache["expires_at"] = 0.0
+
+    monkeypatch.setenv("PAPER_FX_ENABLED", "true")
+
+    # 1) Primary Upbit KRW-USDT live ticker
+    reset_cache()
+    monkeypatch.setattr(
+        web_app,
+        "_fetch_json",
+        lambda url, timeout=2.0: [{"market": "KRW-USDT", "trade_price": 1361.5}]
+        if "upbit.com" in url
+        else {},
+    )
+    fx = web_app.get_usdt_krw_rate(force_refresh=True)
+    assert fx["rate"] == 1361.5
+    assert fx["live"] is True
+    assert "Upbit" in fx["source"]
+
+    # 2) Fallback to USD/KRW FX API when Upbit fails
+    reset_cache()
+
+    def upbit_fail_er_ok(url, timeout=2.0):
+        if "upbit.com" in url:
+            raise OSError("upbit unreachable")
+        return {"rates": {"KRW": 1392.4}}
+
+    monkeypatch.setattr(web_app, "_fetch_json", upbit_fail_er_ok)
+    fx2 = web_app.get_usdt_krw_rate(force_refresh=True)
+    assert fx2["rate"] == 1392.4
+    assert fx2["live"] is True
+    assert "USD/KRW" in fx2["source"]
+
+    # 3) Offline fallback when both fail
+    reset_cache()
+    monkeypatch.setenv("DEFAULT_USDT_KRW_RATE", "1420")
+    monkeypatch.setattr(
+        web_app,
+        "_fetch_json",
+        lambda url, timeout=2.0: (_ for _ in ()).throw(OSError("offline")),
+    )
+    fx3 = web_app.get_usdt_krw_rate(force_refresh=True)
+    assert fx3["rate"] == 1420.0
+    assert fx3["live"] is False
+    reset_cache()

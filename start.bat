@@ -6,7 +6,7 @@ cd /d "%~dp0"
 title CoinPilot Lab
 
 if not exist ".venv\Scripts\python.exe" (
-    echo [CoinPilot Lab] 최초 실행 환경을 구성합니다 (.venv 생성 중)...
+    echo [CoinPilot Lab] Setting up virtual environment ^(.venv^)...
     where py >nul 2>nul
     if not errorlevel 1 (
         py -3.12 -m venv .venv 2>nul || py -3 -m venv .venv
@@ -14,7 +14,7 @@ if not exist ".venv\Scripts\python.exe" (
         python -m venv .venv
     )
     if not exist ".venv\Scripts\python.exe" (
-        echo [오류] Python 3.12 이상이 설치되어 있지 않습니다. https://www.python.org 에서 설치해 주세요.
+        echo [ERROR] Python 3.12+ is required. Download from https://www.python.org
         pause
         exit /b 1
     )
@@ -29,17 +29,17 @@ if "%NEED_INSTALL%"=="0" (
 
 if "%NEED_INSTALL%"=="1" (
     if exist ".venv\.installed" del /f /q ".venv\.installed"
-    echo [CoinPilot Lab] 필수 패키지를 설치(또는 복구)합니다...
+    echo [CoinPilot Lab] Installing required packages...
     ".venv\Scripts\python.exe" -m pip install --upgrade pip >nul
     ".venv\Scripts\python.exe" -m pip install -r requirements.txt
     if errorlevel 1 (
-        echo [오류] 패키지 설치에 실패했습니다. 네트워크 연결을 확인해 주세요.
+        echo [ERROR] Failed to install packages. Check network connection.
         pause
         exit /b 1
     )
     ".venv\Scripts\python.exe" -c "import ccxt, fastapi, uvicorn, portalocker" >nul 2>nul
     if errorlevel 1 (
-        echo [오류] 핵심 패키지 확인에 실패했습니다. .venv 폴더를 삭제한 뒤 다시 시도해 주세요.
+        echo [ERROR] Core package check failed. Delete .venv and retry.
         pause
         exit /b 1
     )
@@ -49,7 +49,7 @@ if "%NEED_INSTALL%"=="1" (
 ".venv\Scripts\python.exe" launcher.py %*
 if errorlevel 1 (
     echo.
-    echo [오류] 프로그램이 비정상 종료되었습니다. 위 메시지를 확인해 주세요.
+    echo [ERROR] CoinPilot Lab exited abnormally. Check the output above.
     pause
     exit /b 1
 )

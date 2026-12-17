@@ -563,6 +563,7 @@ def test_dashboard_api_includes_analytics_and_strict_csp_assets(tmp_path, monkey
     assert "onclick=" not in js
     assert 'id="period-chart"' in html
     assert 'id="pnl-calendar"' in html
+    assert 'id="calc-quick-bar"' in html
 
     state = make_database(tmp_path / "btc-v1.sqlite3")
     monkeypatch.setenv("PAPER_DATA_DIR", str(tmp_path))
@@ -578,6 +579,7 @@ def test_dashboard_api_includes_analytics_and_strict_csp_assets(tmp_path, monkey
             resp = client.get("/api/dashboard")
             assert resp.status_code == 200
             body = resp.json()
+            assert body["accounts"][0]["latest_price"] == 35_000.0
             assert "analytics" in body
             assert "ALL" in body["analytics"]
             assert "BTC" in body["analytics"]

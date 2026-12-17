@@ -545,10 +545,21 @@ def _read_dashboard_with_trades(path, recent_limit=RECENT_LIMIT, *, now_seconds=
     risk_summary = _risk_summary(state, initial_capital)
     symbol = _symbol_from_identity(state.get("identity"), source.stem)
 
+    latest_price = None
+    for event in events:
+        if _is_positive_number(event.get("price")):
+            latest_price = float(event["price"])
+            break
+    if latest_price is None:
+        pos = state.get("position") or {}
+        if _is_positive_number(pos.get("entry_price")):
+            latest_price = float(pos["entry_price"])
+
     account = {
         "id": source.stem,
         "symbol": symbol,
         "balance": state.get("balance", 0),
+        "latest_price": latest_price,
         "position": state.get("position"),
         "last_candle": last_candle,
         "is_stale": is_stale,

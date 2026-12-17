@@ -9,6 +9,7 @@ const uiState = {
   selectedPeriod: "daily",
   calMonth: null,
   selectedDay: null,
+  calcFilledSymbol: null,
   latestData: null,
   controlToken: null,
   calcTimer: null,
@@ -650,6 +651,64 @@ function shiftCalendarMonth(delta) {
   if (uiState.latestData) renderCalendar(uiState.latestData);
 }
 
+function formatInputPrice(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  const digits = Math.abs(num) >= 1000 ? 2 : Math.abs(num) >= 1 ? 4 : 6;
+  return num.toFixed(digits);
+}
+
+function renderCalcQuickFill(data) {
+  const bar = document.querySelector("#calc-quick-bar");
+  if (!bar) return;
+  const pricedAccounts = (data?.accounts || []).filter(
+    (a) => a.latest_price != null && Number(a.latest_price) > 0
+  );
+  if (!pricedAccounts.length) {
+    bar.innerHTML =
+      '<span class="calc-quick-label">수집된 최신 시세가 있으면 빠른 입력 버튼이 표시됩니다.</span>';
+    return;
+  }
+  bar.innerHTML = [
+    '<span class="calc-quick-label">최신 시세 불러오기:</span>',
+    ...pricedAccounts.map((a) => {
+      const activeCls = uiState.calcFilledSymbol === a.symbol ? " active" : "";
+      return `<button type="button" class="quick-price-btn${activeCls}" data-fill-symbol="${esc(a.symbol)}">${esc(a.symbol)} · ${priceFmt(a.latest_price)}</button>`;
+    }),
+  ].join("");
+}
+
+function applyAccountPriceToCalculator(symbol) {
+  const accounts = uiState.latestData?.accounts || [];
+  const target = accounts.find((a) => a.symbol === symbol);
+  if (!target || !target.latest_price || Number(target.latest_price) <= 0) return;
+
+  const entry = Number(target.latest_price);
+  const sideEl = document.querySelector("#calc-side");
+  const equityEl = document.querySelector("#calc-equity");
+  const entryEl = document.querySelector("#calc-entry");
+  const stopEl = document.querySelector("#calc-stop");
+  const noteEl = document.querySelector("#calc-quick-note");
+
+  const side = sideEl ? sideEl.value : "long";
+  const stopPrice = side === "short" ? entry * 1.02 : entry * 0.98;
+
+  if (entryEl) entryEl.value = formatInputPrice(entry);
+  if (stopEl) stopEl.value = formatInputPrice(stopPrice);
+  if (equityEl && Number(target.balance) > 0) {
+    equityEl.value = Number(target.balance).toFixed(2);
+  }
+
+  uiState.calcFilledSymbol = symbol;
+  if (uiState.latestData) renderCalcQuickFill(uiState.latestData);
+  if (noteEl) {
+    const dirLabel = side === "short" ? "+2%" : "-2%";
+    noteEl.textContent = `${symbol} 최신 마감 시세(${priceFmt(entry)}) · 잔고(${money(target.balance)} USDT) 반영 완료 (손절가 ${dirLabel} 기본 설정)`;
+    noteEl.classList.remove("hidden");
+  }
+  runRiskCalculator();
+}
+
 function render(data) {
   uiState.latestData = data;
   uiState.controlToken =
@@ -664,6 +723,7 @@ function render(data) {
 
   renderRunner(data.runner);
   renderSummary(data);
+  renderCalcQuickFill(data);
   const accounts = filteredAccounts(data);
   renderAccounts(accounts);
   renderPerformanceAndChart(accounts);
@@ -822,6 +882,15 @@ function bindEvents() {
   const calNext = document.querySelector("#cal-next");
   if (calPrev) calPrev.addEventListener("click", () => shiftCalendarMonth(-1));
   if (calNext) calNext.addEventListener("click", () => shiftCalendarMonth(1));
+
+  const calcQuickBar = document.querySelector("#calc-quick-bar");
+  if (calcQuickBar) {
+    calcQuickBar.addEventListener("click", (event) => {
+      const btn = event.target.closest("button[data-fill-symbol]");
+      if (!btn) return;
+      applyAccountPriceToCalculator(btn.dataset.fillSymbol);
+    });
+  }
 
   document.querySelector("#refresh-btn").addEventListener("click", refresh);
   document.querySelector("#runner-start-btn").addEventListener("click", () => controlRunner("start"));

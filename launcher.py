@@ -81,7 +81,17 @@ class _DemoExchange:
         return {"openInterestAmount": 50000.0}
 
     def fetch_funding_rate_history(self, symbol, since=None, limit=100, **kwargs):
-        return []
+        end_time = (kwargs.get("params") or {}).get("endTime", self.milliseconds())
+        if since is None or since > end_time:
+            return []
+        step = 8 * 3_600_000
+        slot = ((int(since) + step - 1) // step) * step
+        mark = float(self.trigger[-1][4]) if self.trigger else float(self.base_price)
+        rows = []
+        while slot <= int(end_time):
+            rows.append({"timestamp": slot, "fundingRate": 0.0001, "markPrice": mark})
+            slot += step
+        return rows
 
     def amount_to_precision(self, symbol, amount):
         return f"{int(amount * 1000) / 1000:.3f}"

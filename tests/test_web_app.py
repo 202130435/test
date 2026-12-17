@@ -159,7 +159,10 @@ def test_dashboard_calculates_metrics_mdd_and_equity_curve(tmp_path):
 
 
 def test_special_char_uri_path_reads_cleanly(tmp_path):
-    special_dir = tmp_path / "dir #1 %20 ?test"
+    import os
+
+    dir_name = "dir #1 %20 test" if os.name == "nt" else "dir #1 %20 ?test"
+    special_dir = tmp_path / dir_name
     special_dir.mkdir(parents=True)
     db_path = special_dir / "btc #1.sqlite3"
     state = make_database(db_path)

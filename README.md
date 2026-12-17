@@ -106,7 +106,7 @@ flowchart LR
 - Docker Compose와 systemd 기반 VPS 운영
 - 실행 중 DB 백업과 CSV·JSON 내보내기
 - 모바일 대응 읽기 전용 웹 대시보드
-- 자동 테스트 80개
+- 자동 테스트 84개
 
 ### 코드 검토 보완 — 2026-11-26
 
@@ -185,12 +185,25 @@ SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP nonc
 
 ## 설치 및 실행
 
+### 원클릭 실행 (권장)
+
+Windows에서는 저장소 폴더에서 **`start.bat`을 더블클릭**하면 끝납니다. 첫 실행 시 Python 가상환경(`.venv`)과 필수 패키지(`tzdata` 포함)를 자동 설치하고, BTC·ETH·SOL 모의매매 수집기와 웹 대시보드(`http://127.0.0.1:8080`)를 한 번에 띄운 뒤 브라우저를 자동으로 엽니다. 종료할 때는 콘솔 창에서 `Ctrl + C`만 누르면 모든 프로세스가 안전하게 종료됩니다.
+
+| 실행 방법 | 설명 |
+|---|---|
+| `start.bat` 더블클릭 (Windows) | BTC·ETH·SOL 실시간 모의매매 + 웹 대시보드(`:8080`) 자동 오픈 |
+| `start_demo.bat` 더블클릭 (Windows) | 오프라인 시나리오 데모 DB 생성 + 웹 대시보드(`:8081`) 자동 오픈 |
+| `./start.sh` (macOS / Linux) | 자동 환경 구성 후 실시간 모의매매 + 웹 대시보드 실행 |
+| `python run.py --dashboard-only` | 기존 누적 DB(`data/`)만 읽기 전용 대시보드로 열기 (오프라인 가능) |
+
+### 수동 실행 (개발·현물 봇)
+
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
+.venv/bin/python run.py
 .venv/bin/python bot.py --once
-.venv/bin/python bot.py
 ```
 
 ### Windows PowerShell

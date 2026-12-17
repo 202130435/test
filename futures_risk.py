@@ -82,18 +82,24 @@ class DailyRiskState:
     def remaining_daily_risk(self, config: RiskConfig) -> float:
         return max(0.0, self.daily_loss_limit(config) - self.consumed_loss)
 
-    def entry_block_reason(self, config: RiskConfig) -> str | None:
+    def entry_block_reason(
+        self, config: RiskConfig, risk_multiplier: float = 1.0
+    ) -> str | None:
+        if not isfinite(risk_multiplier) or not 0 < risk_multiplier <= 1:
+            raise ValueError("risk multiplier must be between 0 and 1")
         if self.halted:
             return self.halt_reason or "session is halted"
         if self.trade_count >= config.max_daily_trades:
             return "maximum daily trade count reached"
         if self.consecutive_losses >= config.max_consecutive_losses:
             return "maximum consecutive losses reached"
-        standard = self.standard_risk(config)
+        required = self.standard_risk(config) * risk_multiplier
         remaining = self.remaining_daily_risk(config)
         if remaining <= 0:
             return "daily loss limit reached"
-        if remaining < standard and not config.allow_reduced_risk_near_daily_limit:
+        if remaining < required and not config.allow_reduced_risk_near_daily_limit:
+            if risk_multiplier < 1.0:
+                return "remaining daily risk is below requested trade risk"
             return "remaining daily risk is below one standard trade risk"
         return None
 
@@ -115,9 +121,16 @@ class DailyRiskState:
             trade_count=self.trade_count + 1,
             consecutive_losses=self.consecutive_losses + 1 if trade_net < 0 else 0,
         )
-        reason = updated.entry_block_reason(config)
-        if reason:
-            return replace(updated, halted=True, halt_reason=reason)
+        if updated.trade_count >= config.max_daily_trades:
+            return replace(
+                updated, halted=True, halt_reason="maximum daily trade count reached"
+            )
+        if updated.consecutive_losses >= config.max_consecutive_losses:
+            return replace(
+                updated, halted=True, halt_reason="maximum consecutive losses reached"
+            )
+        if updated.remaining_daily_risk(config) <= 0:
+            return replace(updated, halted=True, halt_reason="daily loss limit reached")
         return updated
 
     def start_new_session(self, session_id: str, equity: float) -> "DailyRiskState":
@@ -153,6 +166,8 @@ def build_trade_plan(
     daily_state: DailyRiskState,
     config: RiskConfig = RiskConfig(),
     risk_multiplier: float = 1.0,
+    *,
+    include_entry_slippage: bool = True,
 ) -> TradePlan:
     if side not in {"long", "short"}:
         raise ValueError("side must be long or short")
@@ -167,7 +182,7 @@ def build_trade_plan(
         raise ValueError("long stop must be below entry")
     if side == "short" and stop_price <= entry_price:
         raise ValueError("short stop must be above entry")
-    reason = daily_state.entry_block_reason(config)
+    reason = daily_state.entry_block_reason(config, risk_multiplier=risk_multiplier)
     if reason:
         raise RuntimeError(reason)
 
@@ -180,8 +195,10 @@ def build_trade_plan(
         raise RuntimeError("remaining daily risk is below requested trade risk")
     risk_budget = min(standard_budget, remaining)
     price_distance = abs(entry_price - stop_price)
-    fee_distance = entry_price * config.fee_rate_per_side * 2
-    slippage_distance = entry_price * config.slippage_rate_per_side * 2
+    fee_distance = (entry_price + stop_price) * config.fee_rate_per_side
+    slippage_distance = (
+        (entry_price + stop_price) if include_entry_slippage else stop_price
+    ) * config.slippage_rate_per_side
     funding_distance = entry_price * config.funding_rate_buffer
     loss_per_unit = price_distance + fee_distance + slippage_distance + funding_distance
     quantity_by_risk = risk_budget / loss_per_unit

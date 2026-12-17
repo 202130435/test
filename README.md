@@ -34,11 +34,12 @@ CoinPilot Lab은 다음 과정을 하나의 서비스로 연결합니다.
 | 진입 근거 분석 | 상대거래량·20봉 VWAP 근접·공개 OI 수신 확인. 다이버전스·트랩은 함수만 구현 | 부분 구현 |
 | 리스크 관리 | 거래당 손실, 일일 손실, 레버리지와 거래 횟수 제한 | 완료 |
 | 매매 기록 | 전략 판단, 진입·청산, 수수료와 손익을 SQLite에 저장 | 완료 |
-| 웹 대시보드 | 잔고, 포지션, 누적 손익, 최근 거래와 판단 조회 | 완료 |
+| 웹 대시보드 | 잔고, 포지션, 수익률·승률·MDD·SVG 수익 곡선, 3R 일일 손실 게이지, 1R 포지션 계산기(`POST /api/calc-risk`), 최근 거래·판단 필터 | 완료 |
 | VPS 운영 | Docker 기반 24시간 실행, 자동 재시작과 매일 백업 | 완료 |
+| 텔레그램 브리핑 알림 | 진입·청산·(선택)차단 모바일 브리핑 및 1R/2R/3R 참고가 (`feat/telegram-briefing`, PR #1) | PR 대기 |
 | 백테스트 보고서 | 과거 데이터 기반 수익률·최대 낙폭·위험 분석 | 예정 |
 | 선물 테스트넷 주문 | Binance Futures 테스트넷 주문과 체결 검증 | 예정 |
-| 사용자 계정·알림 | 계정별 전략 분리와 진입·청산·위험 알림 | 예정 |
+| 사용자 계정 분리 | 계정별 전략·데이터 분리 | 예정 |
 
 ## 서비스 이용 흐름
 
@@ -69,7 +70,7 @@ flowchart LR
     C --> D[모의 체결 엔진]
     D --> E[(SQLite)]
     E --> F[FastAPI]
-    F --> G[웹·모바일 대시보드]
+    F --> G[통합 정적 웹 대시보드 · 1R 계산기]
     E --> H[자동 백업·CSV 내보내기]
 ```
 
@@ -77,9 +78,12 @@ flowchart LR
 |---|---|
 | `futures_strategy.py` | 시장 사이클과 진입·청산 후보 판단 |
 | `futures_risk.py` | 포지션 크기, 수수료와 손실 한도 계산 |
-| `futures_paper.py` | 공개 시세 기반 모의 체결과 상태 저장 |
+| `futures_paper.py` | 공개 시세 기반 모의 체결과 상태·이벤트 저장 |
 | `paper_data.py` | 상태 확인, 안전한 백업과 CSV·JSON 내보내기 |
-| `web_app.py` | 읽기 전용 웹 대시보드와 JSON API |
+| `web_app.py` | 대시보드 API(`/api/dashboard`), 로컬 모의매매 제어(`/api/runner/*`), 1R 계산기(`/api/calc-risk`), 정적 서빙 |
+| `paper_runner.py` | 웹 UI에서 BTC·ETH·SOL 모의매매 백그라운드 프로세스 안전 시작·중지·상태 감시 |
+| `launcher.py` / `start.bat` | 더블클릭 원클릭 실행(가상환경 자동 준비, 서버 구동, 브라우저 자동 팝업, 종료 시 자식 프로세스 정리) |
+| `static/` | `index.html`, `styles.css`, `app.js` (`[▶ 시작 / ■ 중지]` 제어 바, 오프라인 SVG 수익 곡선·필터·1R 계산기 UI) |
 
 ## 예상 수익 모델
 
@@ -105,8 +109,30 @@ flowchart LR
 - 모든 전략 판단과 거래 결과의 SQLite 기록
 - Docker Compose와 systemd 기반 VPS 운영
 - 실행 중 DB 백업과 CSV·JSON 내보내기
-- 모바일 대응 읽기 전용 웹 대시보드 (시간·일·월별 수익률 차트, 수익률 캘린더, 승률·최대 낙폭)
-- 자동 테스트 85개
+- 모바일 대응 통합 정적 웹 대시보드(`static/`), 성과 지표(수익률·승률·MDD·SVG 수익 곡선), 3R 일일 손실 게이지, 실전 1R 포지션 계산기(`POST /api/calc-risk`)
+- 원클릭 런처(`start.bat`, `start.command`, `launcher.py`) 및 웹 화면 내 `[▶ 시작 / ■ 중지]` 모의매매 제어
+- 자동 테스트 119개 (현재 브랜치 기준)
+
+### 최근 작업 기록 — 2026-12-06 ~ 12-09
+
+1. **Phase 1 검토 보완 (`fix/phase1-review`)**
+   - `web_app.py`에 `trades` 기반 수익률(`return_pct`), 승률(`win_rate`), 최대 낙폭(`max_drawdown_pct`, `max_drawdown_amount`) 계산 및 이벤트 가격·`entry` 사유 폴백 보강.
+   - `bot.py`에 `1e-12` 미만 잔여 수량 dust 정리 하한 보강 및 회귀 테스트 추가.
+2. **텔레그램 트레이딩 브리핑 알림 (`feat/telegram-briefing`, PR #1)**
+   - 표준 라이브러리(`urllib.request`) 전용 `notifier.py` 신규 작성 (`TelegramNotifier`, 진입·청산·선택적 차단 한국어 브리핑, 1R/2R/3R 익절 참고가, `--test` CLI).
+   - `futures_paper.paper_step()`에 선택 인자 `notifier=None` 연동, `.env.example` 신규 추가 및 `compose.yaml` optional 환경변수 전달.
+3. **통합 정적 웹 대시보드·1R 계산기·원클릭 런처 (`feat/unified-web-dashboard`, PR #2)**
+   - `web_app.py`에서 `static/`(`index.html`, `styles.css`, `app.js`) 정적 분리 서빙 및 정적 `'self'` 엄격 CSP(`'unsafe-inline'` 금지) 적용.
+   - `/api/dashboard`에 최상위 `summary`, 종목별 `equity_curve`, `regime`, `is_stale`/`last_candle_age_seconds`(봉 마감 시각 기준 30분), `risk_summary`(3R 손실 게이지·당일 거래·연속 손실·중단 사유) 추가.
+   - `POST /api/calc-risk` 엔드포인트로 `futures_risk.build_trade_plan()` 기반 1R 포지션·증거금(1~2x)·1R/2R/3R 익절 참고가 계산 및 UI 연동.
+   - `start.bat`(Windows) / `start.command`(macOS·Linux) 더블클릭 → `launcher.py` 브라우저 자동 팝업 → 웹 상단 `[▶ 시작 / ■ 중지]` 버튼(`paper_runner.py`, `/api/runner/*`, CSRF 토큰·Host/Origin/Forwarded 검증)으로 터미널 명령어 없이 BTC·ETH·SOL 모의매매 원클릭 제어 구현.
+   - `futures_paper.py` 모든 이벤트에 공통 `price`·`regime` 기록 및 `SIGTERM`/`--watch-stdin` 안전 종료, `Dockerfile`에 `static/` 복사 추가.
+4. **코드 결함 1~5단계 일괄 수정 및 회귀 테스트 보강 (`feat/unified-web-dashboard`, 2026-12-09)**
+   - **1단계 (Windows 호환 · 웹 보안 · 프로세스 제어)**: `start.bat`/`start.command` 핵심 패키지 import·`.venv/.installed` 자동 복구, `web_app.py` SQLite 읽기 전용 URI(`as_uri()`) 적용, `/api/runner/*` Host(`urlsplit` 포트·IPv6)·`Forwarded`/`X-Forwarded-*` 차단·`testclient` 분리·난수 CSRF(`X-CoinPilot-Token`)·동일 출처(`Origin`/`Sec-Fetch-Site`)·`application/json` 강제, `paper_runner.py` 락 분리(`_lifecycle_lock`/`_state_lock`)·화이트리스트 자식 `env`·`--watch-stdin` EOF 종료·Windows Job Object 바인딩, `launcher.py` `setdefault` 및 `/health` `service: "coinpilot-lab"` 식별자 검증.
+   - **2단계 (선물 모의매매 · 리스크 · 스키마)**: `futures_paper.py` 고정 UTC+9(`KST`) 전환·15m 경량 선조회(`limit=5`)·필요 창 단위 연속성 검사·1,000봉 초과 갭 처리(보유 포지션 `RuntimeError` 중단·무포지션 안전 복구), 청산 우선 판정 및 단일 포지션 격리 증거금 손실 캡(`balance` 변화량 == `trades.net_pnl`), `settle_funding()` 8시간 경계 조건부 조회·`endTime +60_000` 버퍼·±60초 슬롯 판정 및 `record_closed_trade(..., funding_pnl=...)` 연동, `futures_risk.py` `entry_block_reason(config, risk_multiplier)` 축소 숏 허용·`stop_price` 기준 청산 비용·중복 진입 슬리피지 방지(`include_entry_slippage=False`), `automatic_assessment()` 직전 봉(`[:-1]`) ATR 적용, `trades` `UNIQUE(opened_at, closed_at)`·`idx_trades_closed_at` 및 기존 DB 트랜잭션 자동 마이그레이션.
+   - **3단계 (대시보드 · 백업 · 계산기)**: ALL 탭 MDD를 동일 최악 계좌 `(종목명, %, 금액)` 쌍(독립 계좌 기준)으로 정합화, `equity_curve` 고점·저점 보존 다운샘플링 및 SVG `<circle>` 상한 적용, `_risk_summary()` `recovery_halt`/`bankrupt` 반영 및 `marked_equity_pnl` 단일 기준 통일, `POST /api/calc-risk` 증거금+진입수수료·`validate_liquidation_buffer()`·레버리지 `1~2x` 상한(`static/index.html` 동기화) 및 TP 비용 제외 기준 명시, `recent_trades`/`trades.csv` `funding_pnl` 포함, `paper_data.py` `backup-all --keep-days`(기본 30, 타임스탬프+`manifest.json` 안전 삭제)·`clear-recovery-halt`·봉 마감 시각(`+900_000`) 기준 stale 계산, `compose.yaml` `init-data` `chown -R` 복구.
+   - **4단계 (현물 봇 `bot.py` 결함 수정)**: `createMarketBuyOrderRequiresPrice: False` 제거 및 시장가 매수 `create_market_buy_order_with_cost()` 적용, 봉 마감 시각 검증, SQLite WAL+`busy_timeout`, `SIGTERM` 핸들러 및 자원 정리, 제3통화(BNB 등) 수수료 추적, 현금 음수 방지 추가.
+   - **5단계 (회귀 테스트 및 문서 동기화)**: 1~4단계 및 2차 리뷰 잔여 결함 전 항목 오프라인 회귀 테스트 추가(총 **119개 통과**, 실제 API/주문 0건) 및 `README.md`·`STRATEGY.md`·`COURSE_SPEC.md` 동기화.
 
 ### 코드 검토 보완 — 2026-11-26
 
@@ -114,25 +140,36 @@ flowchart LR
 선물 모의매매는 미처리 봉 순차 복구, 일시적 통신 오류 재시도, 실제 과거 펀딩비 정산,
 수량 정밀도·최소 주문·증거금·근사 청산가 버퍼 검증을 적용합니다.
 일일 손실은 KST 세션 시작 평가금 대비 현재 평가금 변화로 계산하며, 파산 상태는 재시작해도 유지됩니다.
-SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP nonce와 오류 응답도 보강했습니다.
+SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP와 오류 응답도 보강했습니다.
 적용 범위와 근사 모델의 한계는 [코드 검토 반영 기록](REMEDIATION.md)에 정리했습니다.
 
 ### 다음 개발 단계
 
 1. 과거 펀딩비와 수수료를 포함한 백테스터 및 성과 보고서
-2. 웹 차트, 기간별 수익률, 최대 낙폭과 승률 통계
-3. 사용자 로그인과 계정별 전략·데이터 분리
-4. Binance Futures 테스트넷 주문 실행기
-5. 부분 체결, 주문 응답 유실과 재시작 상태 동기화
-6. 진입·청산·손실 한도 도달 모바일 알림
+2. 사용자 로그인과 계정별 전략·데이터 분리
+3. Binance Futures 테스트넷 주문 실행기
+4. 부분 체결, 주문 응답 유실과 재시작 상태 동기화
 
-## 기술과 문서
+## 기술 스택 및 문서
 
-- Python 3.12, CCXT, FastAPI, SQLite
-- Docker Compose, systemd
+| 영역 | 기술 스택 | 용도 |
+|---|---|---|
+| 언어 · 런타임 | Python 3.12 (`python:3.12-slim`) | 전략 엔진, 모의매매 실행기, 데이터 도구, 웹 서버 |
+| 시세 · 거래소 연동 | `ccxt` (`4.5.87`) | Binance 공개 OHLCV(1D/4H/15m), OI, 펀딩비 이력 조회 |
+| 백엔드 · API | `FastAPI` (`0.162.5`), `Uvicorn` (`0.54.0`), `Pydantic` | 읽기 전용 대시보드 API(`/api/dashboard`), 1R 계산기(`/api/calc-risk`), 정적 파일 서빙, 보안 헤더(CSP) |
+| 프론트엔드 | Vanilla HTML5, CSS3, ES6+ JavaScript, Pure SVG | 외부 CDN·npm 빌드 없는 다크 반응형 대시보드, 오프라인 SVG 누적 수익 곡선, 1R 계산기 UI |
+| 데이터 · 동시성 | `SQLite` (WAL 모드, 읽기 전용 URI), `portalocker` (`3.2.0`) | 상태·이벤트·청산 거래·펀딩비 영구 저장, 프로세스 중복 실행 방지 잠금 |
+| 알림 (PR #1) | Python 표준 라이브러리 `urllib.request`, Telegram Bot API | 외부 패키지 없이 진입·청산·차단 모바일 브리핑 전송 |
+| 테스트 | `pytest` (`9.1.1`), `httpx` (`0.28.1`, dev 전용) | 전략·리스크·모의매매·대시보드·회귀 자동 테스트 |
+| 배포 · 운영 | `Docker`, `Docker Compose`, `systemd` | BTC/ETH/SOL 24시간 컨테이너 운영, 자동 재시작, 헬스체크, 일일 DB 백업 |
+
+### 관련 문서 및 참고 출처
+
 - [선물 전략 명세](STRATEGY.md)
 - [강의 기반 체크리스트·리스크 규칙](COURSE_SPEC.md)
 - [VPS 배포와 백업](DEPLOYMENT.md)
+- [코드 검토 반영 기록](REMEDIATION.md)
+- **매매 전략·체크리스트·리스크 관리 참고 출처**: 유튜버 **불장단타왕** 영상 참고
 
 기본 실행은 실제 시세를 이용한 로컬 모의매매입니다. Binance 테스트넷 주문과는 다릅니다.
 
@@ -177,7 +214,7 @@ SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP nonc
 
 ### 현재 검증 상태와 다음 작업
 
-- 초기 테스트 51개에서 코드 검토 회귀 테스트를 추가해 현재 **80개**가 통과했습니다.
+- 초기 테스트 51개에서 코드 검토·보안 회귀 테스트를 추가해 현재 **119개**가 통과했습니다.
 - Python 문법 검사와 의존성 검사도 통과했습니다.
 - 현물 주문 경로는 구현됐지만 실제 계정에서 검증하지 않았습니다.
 - 선물 모의매매 실행기는 공개 USDT-M 시세로 가상 진입·청산·손익 기록까지 수행하지만 거래소 주문을 전송하지 않습니다.
@@ -185,25 +222,25 @@ SQLite WAL·연결 반환, 30분 stale 헬스체크, 백업 권한, 웹 CSP nonc
 
 ## 설치 및 실행
 
-### 원클릭 실행 (권장)
+### 1) 원클릭 실행 (가장 쉬운 방법)
 
-Windows에서는 저장소 폴더에서 **`start.bat`을 더블클릭**하면 끝납니다. 첫 실행 시 Python 가상환경(`.venv`)과 필수 패키지(`tzdata` 포함)를 자동 설치하고, BTC·ETH·SOL 모의매매 수집기와 웹 대시보드(`http://127.0.0.1:8080`)를 한 번에 띄운 뒤 브라우저를 자동으로 엽니다. 종료할 때는 콘솔 창에서 `Ctrl + C`만 누르면 모든 프로세스가 안전하게 종료됩니다.
+터미널 명령어를 직접 입력할 필요 없이 파일 더블클릭 한 번으로 시작할 수 있습니다 (Python 3.12 설치 필요).
 
-| 실행 방법 | 설명 |
-|---|---|
-| `start.bat` 더블클릭 (Windows) | BTC·ETH·SOL 실시간 모의매매 + 웹 대시보드(`:8080`) 자동 오픈 |
-| `start_demo.bat` 더블클릭 (Windows) | 오프라인 시나리오 데모 DB 생성 + 웹 대시보드(`:8081`) 자동 오픈 |
-| `./start.sh` (macOS / Linux) | 자동 환경 구성 후 실시간 모의매매 + 웹 대시보드 실행 |
-| `python run.py --dashboard-only` | 기존 누적 DB(`data/`)만 읽기 전용 대시보드로 열기 (오프라인 가능) |
+1. **Windows**: 프로젝트 폴더의 **`start.bat`** 더블클릭 (macOS/Linux는 `start.command` 실행)
+   - 최초 1회 가상환경(`.venv`) 생성과 필수 패키지 설치가 자동으로 진행됩니다.
+   - 로컬 웹 서버(`http://127.0.0.1:8080`)가 켜지면서 기본 브라우저가 자동으로 열립니다. (이미 켜져 있으면 새 서버를 중복 실행하지 않고 브라우저 창만 엽니다.)
+2. 웹 화면 상단의 실행 제어 바에서 종목(`BTC`, `ETH`, `SOL`)을 확인하고 **`[▶ 시작]`** 버튼을 클릭하면 백그라운드 모의매매 수집이 시작됩니다 (`./data/*.sqlite3`에 자동 저장).
+3. 일시 중단하려면 **`[■ 중지]`** 버튼을 누르고, 프로그램을 완전히 종료하려면 실행 창을 닫거나 `Ctrl+C`를 누르면 모든 백그라운드 수집 프로세스가 안전하게 함께 정리됩니다.
 
-### 수동 실행 (개발·현물 봇)
+### 2) 터미널 수동 설치 및 현물 봇 실행
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
-.venv/bin/python run.py
-.venv/bin/python bot.py --once
+.venv/bin/python launcher.py          # 대시보드 + 브라우저 자동 실행
+.venv/bin/python bot.py --once        # 현물 SMA 모의매매 1회
+.venv/bin/python bot.py
 ```
 
 ### Windows PowerShell
@@ -231,9 +268,9 @@ py -3.12 -m venv .venv
 
 상태는 SQLite에 저장하며 같은 데이터베이스를 쓰는 동시 실행은 차단합니다. 모드·전략을 변경할 때는 별도 `--state` 경로를 사용하세요. 종료는 Ctrl+C입니다. 종료해도 보유 코인은 자동으로 매도하지 않습니다.
 
-## 선물 모의매매 실행
+## 선물 모의매매 CLI 직접 실행
 
-`futures_paper.py`는 Binance USDT-M의 공개 일봉·4시간봉·15분봉과 OI를 읽습니다. API 키 없이 로컬에서 가상 체결만 기록하며 실제 주문 함수는 호출하지 않습니다.
+원클릭 런처 대신 터미널에서 `futures_paper.py`를 직접 실행할 수도 있습니다. `futures_paper.py`는 Binance USDT-M의 공개 일봉·4시간봉·15분봉과 OI를 읽으며, API 키 없이 로컬에서 가상 체결만 기록하고 실제 주문 함수는 호출하지 않습니다.
 
 Windows PowerShell에서 한 번만 실행해 상태를 확인하려면:
 
@@ -260,20 +297,28 @@ DB의 `events` 테이블에는 모든 15분봉 판단, `trades` 테이블에는 
 ```powershell
 .\.venv\Scripts\python.exe paper_data.py status --state futures-paper.sqlite3
 .\.venv\Scripts\python.exe paper_data.py backup --state futures-paper.sqlite3 --output backup.sqlite3
+.\.venv\Scripts\python.exe paper_data.py backup-all --data-dir data --output-dir backups --keep-days 30
 .\.venv\Scripts\python.exe paper_data.py export --state futures-paper.sqlite3 --output-dir exports\btc-v1
+.\.venv\Scripts\python.exe paper_data.py clear-recovery-halt --state futures-paper.sqlite3
 ```
 
 자동 체크리스트는 상대 거래량, 최근 20봉 VWAP 근접과 공개 OI 값 수신을 확인합니다. 신호·시간축·구조 플래그 일부는 전략 판정의 대리값이며 RSI 다이버전스·트랩·OI 증감률을 실제 검증하는 것은 아닙니다. 실제 과거 펀딩비를 가상 잔고에 정산하며, 거래소가 정산 기준 가격을 주지 않으면 해당 15분봉 시가로 근사합니다. 과거 수익률이나 실거래 수익을 보장하지 않습니다.
 
 ## 웹 대시보드
 
-웹 화면은 모의매매 SQLite DB를 읽기 전용으로 열며 주문을 실행하거나 전략 설정을 변경하지 않습니다. 로컬에서 확인하려면 DB가 있는 디렉터리를 지정하고 서버를 실행합니다.
+웹 화면(`static/index.html`, `static/styles.css`, `static/app.js`)은 모의매매 SQLite DB를 읽기 전용 URI로 조회하며 실제 거래소 주문을 절대 전송하지 않습니다. `start.bat` / `launcher.py`로 실행하거나 직접 `uvicorn`을 띄울 수 있습니다.
 
 ```sh
-PAPER_DATA_DIR=. .venv/bin/uvicorn web_app:app --host 127.0.0.1 --port 8080
+PAPER_DATA_DIR=./data .venv/bin/uvicorn web_app:app --host 127.0.0.1 --port 8080
 ```
 
-브라우저에서 `http://127.0.0.1:8080`을 열면 됩니다. 화면은 30초마다 갱신되며 JSON 상태는 `/api/dashboard`, 프로세스 상태는 `/health`에서 확인할 수 있습니다.
+브라우저에서 `http://127.0.0.1:8080`을 열면 됩니다. 화면은 30초마다 자동 갱신되며(선택한 종목·이벤트 필터 및 1R 계산기 입력값 유지), 다음 엔드포인트를 제공합니다.
+
+- `GET /`: 통합 대시보드 정적 화면 (`[▶ 시작 / ■ 중지]` 제어 바, 종목별 진행 상황, 3R 일일 손실 게이지, 수익률·승률·MDD, 오프라인 SVG 누적 수익 곡선, 1R 포지션 계산기, 최근 거래·전략 판단 테이블)
+- `GET /api/dashboard`: 실행기 상태(`runner`), 전체 요약(`summary`) 및 종목별 상태·성과·리스크 JSON
+- `GET /api/runner/status`, `POST /api/runner/start`, `POST /api/runner/stop`: 로컬(`127.0.0.1`) 전용 BTC·ETH·SOL 모의매매 백그라운드 프로세스 시작·중지 제어 (Docker Compose 운영 환경에서는 `PAPER_RUNNER_ENABLED=false`로 자동 비활성화되어 순수 읽기 전용 모드 유지)
+- `POST /api/calc-risk`: `futures_risk.build_trade_plan()` 기반 실전 1R 포지션·증거금·1R/2R/3R 익절 참고가 계산
+- `GET /health`: 프로세스, 실행기 구동 여부 및 감지된 DB 수 확인
 
 Docker Compose에서는 `dashboard` 서비스가 함께 시작되지만 호스트의 `127.0.0.1:8080`에만 연결됩니다. 비밀번호와 HTTPS 없이 인터넷에 직접 공개하지 마세요. 외부 기기에서는 SSH 터널 또는 Tailscale Serve를 사용합니다.
 

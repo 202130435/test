@@ -39,7 +39,7 @@ def run(exchange, state):
 def test_actual_paper_database_in_http_dashboard(tmp_path, monkeypatch):
     exchange, state = entered(tmp_path)
     monkeypatch.setattr(web_app, 'discover_databases', lambda *a: [tmp_path / 'btc.sqlite3'])
-    with TestClient(web_app.app) as client:
+    with TestClient(web_app.app, base_url="http://127.0.0.1:8080") as client:
         response = client.get('/api/dashboard')
         event = response.json()['accounts'][0]['recent_events'][0]['payload']
         assert event['price'] == state.data['position']['entry_price']
@@ -47,7 +47,7 @@ def test_actual_paper_database_in_http_dashboard(tmp_path, monkeypatch):
         page = client.get('/')
         csp = page.headers['content-security-policy']
         assert 'unsafe-inline' not in csp
-        assert 'nonce-' in csp and '__CSP_NONCE__' not in page.text
+        assert "script-src 'self'" in csp and "style-src 'self'" in csp
         assert page.headers['x-content-type-options'] == 'nosniff'
         assert client.get('/openapi.json').status_code == 404
         assert client.get('/health').json()['status'] == 'ok'
@@ -83,7 +83,10 @@ def test_breakeven_stop_survives_restart(tmp_path):
 
 @pytest.mark.parametrize('rate', [.001, -.001])
 def test_funding_cashflow_once_and_export(tmp_path, rate):
-    exchange, state = entered(tmp_path)
+    exchange = Exchange()
+    # Align entry close to 07:45 UTC so the next 15m candle crosses the 08:00 UTC 8h funding slot.
+    exchange.trigger = [[c[0] + 9 * 900_000, *c[1:]] for c in exchange.trigger]
+    exchange, state = entered(tmp_path, exchange)
     balance = state.data['balance']
     quantity = state.data['position']['quantity']
     stamp = advance(exchange)
@@ -99,7 +102,9 @@ def test_funding_cashflow_once_and_export(tmp_path, rate):
 
 
 def test_funding_failure_rolls_back_candle_and_cash(tmp_path, monkeypatch):
-    exchange, state = entered(tmp_path)
+    exchange = Exchange()
+    exchange.trigger = [[c[0] + 9 * 900_000, *c[1:]] for c in exchange.trigger]
+    exchange, state = entered(tmp_path, exchange)
     before = json.dumps(state.data, sort_keys=True)
     advance(exchange)
     def fail(*a, **kw):
@@ -259,7 +264,7 @@ def test_spot_dust_allows_next_buy_and_never_negative(tmp_path, monkeypatch):
 def test_spot_inconclusive_fill_keeps_pending(tmp_path, order):
     state = bot.State(tmp_path / 'spot.db', ['live'], 100)
     exchange = SpotExchange()
-    exchange.create_order = lambda *a: order
+    exchange.create_market_buy_order_with_cost = lambda *a, **kw: order
     with pytest.raises(RuntimeError, match='conclusively'):
         bot.step(exchange, state, spot_args(True))
     assert state.data['pending']
@@ -307,7 +312,7 @@ def test_gap_beyond_available_history_persists_warning(tmp_path):
     exchange, state = entered(tmp_path)
     for candle in exchange.trigger:
         candle[0] += 2000 * 900_000
-    with pytest.raises(ccxt.NetworkError, match='history'):
+    with pytest.raises(RuntimeError, match='history'):
         run(exchange, state)
     assert state.data['recovery_halt']
     assert state.db.execute("SELECT COUNT(*) FROM events WHERE event='gap_warning'").fetchone()[0] == 1
@@ -324,4 +329,4 @@ def test_spot_live_cli_requires_confirmation_and_separate_db(monkeypatch):
 def test_corrupt_database_error_is_sanitized(tmp_path):
     (tmp_path / 'broken.sqlite3').write_text('not a database')
     result = web_app.build_dashboard(tmp_path)
-    assert result['errors'] == [{'database': 'broken.sqlite3', 'error': 'database_read_error'}]
+    assert result['errors'] == [{'database': 'broken.sqlite3', 'error': '데이터베이스를 읽지 못했습니다.'}]
